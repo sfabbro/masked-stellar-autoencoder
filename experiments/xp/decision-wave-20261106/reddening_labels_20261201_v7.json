@@ -18,5 +18,12 @@
   },
   "image": "images.canfar.net/astroai/base:latest",
   "source_sha256": {},
-  "payload_sha256": "5a52862c5f3333a74baa7c4ea4313060ed5c5f0b44a6212f15d786517225b5e6"
+  "payload_sha256": "5a52862c5f3333a74baa7c4ea4313060ed5c5f0b44a6212f15d786517225b5e6",
+  "reconciled": {
+    "status": "failed",
+    "session": "c1eifpau",
+    "checked_utc": "2026-12-01T19:22Z",
+    "reason": "stage fit, fit_noise_model: torch.linalg.cholesky not positive-definite (batch element 56650, minor of order 20). Quoted label errors up to 1e20 K (LAMOST MRS, SLAM, DESI SP, S5, GSP-Spec) made the label-noise term overwhelm the diagonal. Fixed: records with quoted errors above caps are dropped, non-finite/non-positive errors are unknown, singular rows are skipped and counted.",
+    "relaunch": "attempt 2"
+  }
 }

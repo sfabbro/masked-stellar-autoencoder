@@ -68,6 +68,10 @@ RECORD_CUTS = {"sdss_dr20_astra_slam": {"teff": (None, 3800.0)}}
 # reported: AMBRE FEROS and JINAbase hold real stars observed > 100 times.
 SENTINEL_IDS = [0, 999999]
 MAX_RECORDS_PER_ID = 100  # report ids with more records than this in one survey
+# Quoted label errors above these are failed fits (records dropped); non-finite or
+# non-positive quoted errors are unknown (NaN: only the fitted noise floor applies).
+# Seen in the master: e_teff up to 1e20 K (LAMOST MRS, SLAM, DESI SP, S5, GSP-Spec).
+MAX_QUOTED_ERROR = {"e_teff": 1000.0, "e_logg": 1.5, "e_fe_h": 1.5}
 RECORD_COLUMNS = ["survey", "dependency_group", "source_id", "teff", "e_teff",
                   "logg", "e_logg", "fe_h", "e_fe_h", "fit_ok", "snr"]  # fmt: skip
 
@@ -97,6 +101,16 @@ def select_records(frames) -> tuple[pd.DataFrame, dict]:
         for c in ("teff", "logg", "fe_h"):
             ok &= np.isfinite(t[c].to_numpy("f8"))
         ok &= (t["teff"].to_numpy("f8") > 2500) & (t["teff"].to_numpy("f8") < 12000)
+        n_err_unknown = 0
+        failed = np.zeros(len(t), bool)
+        for c, cap in MAX_QUOTED_ERROR.items():
+            e = t[c].to_numpy("f8").copy()
+            failed |= np.isfinite(e) & (e > cap)
+            unknown = ~np.isfinite(e) | (e <= 0)
+            n_err_unknown += int((unknown & ok).sum())
+            e[unknown] = np.nan
+            t[c] = e
+        ok &= ~failed
         for col, (lo, hi) in RECORD_CUTS.get(s, {}).items():
             v = t[col].to_numpy("f8")
             if lo is not None:
@@ -122,6 +136,8 @@ def select_records(frames) -> tuple[pd.DataFrame, dict]:
             "sentinel_ids": sorted(int(i) for i in bad_ids if i in set(vc.index)),
             "ids_over_max_records": heavy,
             "stars": int(len(u)),
+            "dropped_error_over_cap": int(failed.sum()),
+            "errors_set_unknown": n_err_unknown,
         }  # fmt: skip
         for c in ("survey", "dependency_group"):
             v = u[c].astype(object)

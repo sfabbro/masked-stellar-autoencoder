@@ -383,6 +383,7 @@ def fit_noise_model(
     }
     eye = torch.eye(J, dtype=dt)
     mm = m[:, :, None] * m[:, None, :]
+    bad_rows = [0]
 
     def nll():
         kap = p["log_kappa"].exp()
@@ -394,11 +395,16 @@ def fit_noise_model(
         var = (p["log_lam"].exp()[g] * el) ** 2 + p["log_sig"].exp()[g] ** 2
         C = C + torch.einsum("njp,np,nkp->njk", A, var, A)
         C = C * mm + eye * (1 - m)[:, None, :]
-        L = torch.linalg.cholesky(C)
+        L, info = torch.linalg.cholesky_ex(C)
+        good = (
+            info == 0
+        )  # numerically singular C (e.g. an extreme label error): skipped
+        bad_rows[0] = int((~good).sum())
+        L = torch.where(good[:, None, None], L, eye)
         z = torch.cholesky_solve(r[:, :, None], L)[..., 0]
         quad = (r * z).sum(1)
         logdet = 2 * torch.log(torch.diagonal(L, dim1=1, dim2=2)).sum(1)
-        out = 0.5 * (quad + logdet).sum() / len(r)
+        out = 0.5 * ((quad + logdet) * good).sum() / good.sum().clamp(min=1)
         prior = (p["log_kappa"][used_b] ** 2).sum() + (p["log_lam"][used_g] ** 2).sum()
         return out + 0.5 * prior / (prior_log_scale**2 * len(r))
 
@@ -428,6 +434,7 @@ def fit_noise_model(
     for j in range(J):
         filled[j, np.unique(tbn[np.isfinite(resid[take, j])])] = True
     return out, {"nll_start": start, "nll_end": end, "n_stars": int(len(r)),
+                 "n_not_positive_definite": bad_rows[0],
                  "tau_bins_with_data": filled.tolist()}  # fmt: skip
 
 

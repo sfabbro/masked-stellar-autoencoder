@@ -324,3 +324,22 @@ def test_healpix_map_lookup_from_hats_index(tmp_path, nest, coordsys):
     want = hp.ang2pix(nside, lon, lat, nest=nest, lonlat=True).astype("f8")
     got = B.healpix_map_values(hpx29, path)
     assert np.mean(got == want) > 0.95  # pixel-edge cases from the 0.4 mas cell
+
+
+def test_select_records_quoted_error_rules():
+    import pandas as pd
+
+    B = _builder()
+    t = pd.DataFrame({
+        "survey": "lamost_dr12_mrs", "dependency_group": "lamost_mrs",
+        "source_id": np.array([21, 22, 23], "i8"), "teff": 5000.0,
+        "e_teff": [1e20, -1.0, 80.0], "logg": 4.0, "e_logg": [0.1, np.nan, 0.1],
+        "fe_h": 0.0, "e_fe_h": 0.05, "fit_ok": True, "snr": 50.0,
+    })  # fmt: skip
+    r, info = B.select_records([t])
+    assert 21 not in set(r["source_id"])  # 1e20 K: a failed fit, dropped
+    row = r[r["source_id"] == 22].iloc[0]
+    assert np.isnan(row["e_teff"]) and np.isnan(row["e_logg"])  # unknown, kept
+    assert r[r["source_id"] == 23]["e_teff"].iloc[0] == 80.0
+    s = info["surveys"]["lamost_dr12_mrs"]
+    assert s["dropped_error_over_cap"] == 1 and s["errors_set_unknown"] == 2
