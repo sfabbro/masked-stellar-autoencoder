@@ -1543,8 +1543,10 @@ EBV_V7 = "reddening_labels_20261201_v7"
 STEPS["ebv-labels-v7"] = dict(
     run_id=EBV_V7,
     gpu=0,
-    ram=128,
-    cpu=16,
+    # 16 cores / 128 GB stayed Pending for 2 h (attempt 2); the fit peaks well
+    # under 64 GB (records streamed per survey, estimate in 100k-star chunks)
+    ram=64,
+    cpu=8,
     command=(
         "python -u scripts/build_reddening_labels_v7.py"
         f" --records {ROOT}{MASTER_R}/records --phot-root {PHOT_V1A}/dataset"
@@ -1552,7 +1554,7 @@ STEPS["ebv-labels-v7"] = dict(
         " --conatal-tar /arc/projects/astroai/msa/analysis/consistency/diag_data_vizier_cfa.tar.gz"
         f" --compare {ROOT}reddening_labels_20261118_v6/v5_reddening.npz"
         " --map csfd --csfd-dir /arc/projects/astroai/msa/catalogues/csfd"
-        ' --workers 16 --out "$experiment_output"'
+        ' --workers 8 --out "$experiment_output"'
     ),
     files=[],
 )

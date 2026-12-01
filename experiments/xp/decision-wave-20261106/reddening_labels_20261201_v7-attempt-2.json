@@ -18,5 +18,12 @@
   },
   "image": "images.canfar.net/astroai/base:latest",
   "source_sha256": {},
-  "payload_sha256": "0ac6405901db2866c39344fcc072d06c2f597d3ccb4c457063e4765b57485404"
+  "payload_sha256": "0ac6405901db2866c39344fcc072d06c2f597d3ccb4c457063e4765b57485404",
+  "reconciled": {
+    "status": "cancelled_pending",
+    "session": "wljhadlk",
+    "checked_utc": "2026-12-01T21:20Z",
+    "reason": "Pending from 19:31 to 21:20 UTC with no scheduling events (16 cores / 128 GB; cluster RAM 13.6 of 15.0 TB requested). Deleted at the user's request; relaunched as attempt 3 with 8 cores / 64 GB / 8 workers.",
+    "relaunch": "attempt 3"
+  }
 }
