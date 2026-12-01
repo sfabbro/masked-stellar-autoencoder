@@ -249,26 +249,37 @@ def stage_photometry(a, out: Path):
 # ---------------------------------------------------------------------------
 
 
-def healpix_map_values(hpx29: np.ndarray, path) -> np.ndarray:
-    """Values of a full-sky HEALPix map (any NSIDE, RING or NESTED as its header
-    says) at stars given by their order-29 NESTED index (the HATS
-    ``_healpix_29``): the order-29 cell lies inside one map pixel, so this is
-    the map's own nearest-pixel value."""
+def healpix_map_values(hpx29: np.ndarray, path, frame: str | None = None) -> np.ndarray:
+    """Values of a full-sky HEALPix map at stars given by their HATS
+    ``_healpix_29`` (NESTED order-29 index in ICRS; the cell is ~0.4 mas, so
+    its centre is the position).
+
+    The map's pixel order (RING/NESTED) and frame come from its header
+    (``COORDSYS``: G Galactic, C equatorial); ``frame`` overrides a missing
+    COORDSYS. Dust maps (SFD, CSFD) are Galactic and the CSFD release has no
+    COORDSYS, hence the default ``"G"``. Nearest map pixel, no interpolation.
+    """
     import healpy as hp
     from astropy.io import fits
 
     with fits.open(path) as h:
         hdr = h[1].header
         nested = str(hdr.get("ORDERING", "RING")).upper().startswith("NEST")
+        cs = str(hdr.get("COORDSYS", frame or "G")).strip().upper()[:1]
+    if cs not in ("G", "C"):
+        raise ValueError(f"{path}: unsupported COORDSYS {cs!r}")
     m = hp.read_map(path, nest=nested, dtype=np.float64)
     nside = hp.npix2nside(len(m))
-    order = int(np.log2(nside))
-    pix = np.asarray(hpx29, "i8") >> (2 * (29 - order))
-    if not nested:
-        pix = hp.nest2ring(nside, pix)
-    v = m[pix]
-    v[~np.isfinite(v) | (v == hp.UNSEEN)] = np.nan
-    return v
+    hpx29 = np.asarray(hpx29, "i8")
+    out = np.empty(len(hpx29))
+    rot = hp.Rotator(coord=["C", "G"]) if cs == "G" else None
+    for lo in range(0, len(hpx29), 5_000_000):
+        theta, phi = hp.pix2ang(2**29, hpx29[lo : lo + 5_000_000], nest=True)
+        if rot is not None:
+            theta, phi = rot(theta, phi)
+        out[lo : lo + len(theta)] = m[hp.ang2pix(nside, theta, phi, nest=nested)]
+    out[~np.isfinite(out) | (out == hp.UNSEEN)] = np.nan
+    return out
 
 
 def attach_maps(ph: pd.DataFrame, a) -> dict:
@@ -295,6 +306,7 @@ def attach_maps(ph: pd.DataFrame, a) -> dict:
         info["sfd_healpix_minus_column"] = {
             "median": float(np.median(diff[ok])), "nmad": _nmad(diff[ok]),
             "median_ratio": float(np.median(s_hp[ok] / np.maximum(ph["sfd_ebv"].to_numpy("f8")[ok], 1e-4))),
+            "corr": float(np.corrcoef(s_hp[ok], ph["sfd_ebv"].to_numpy("f8")[ok])[0, 1]),
         }  # fmt: skip
     return info
 

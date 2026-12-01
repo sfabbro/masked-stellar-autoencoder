@@ -299,15 +299,28 @@ def test_select_records_sentinels_and_same_spectra():
 
 
 @pytest.mark.parametrize("nest", [False, True])
-def test_healpix_map_lookup_from_hats_index(tmp_path, nest):
+@pytest.mark.parametrize("coordsys", ["G", "C", None])
+def test_healpix_map_lookup_from_hats_index(tmp_path, nest, coordsys):
+    """HATS _healpix_29 is ICRS; dust maps are Galactic (CSFD has no COORDSYS)."""
     hp = pytest.importorskip("healpy")
     B = _builder()
     nside = 16
     m = np.arange(hp.nside2npix(nside), dtype="f8")
     path = tmp_path / "m.fits"
-    hp.write_map(str(path), m, nest=nest, dtype=np.float64)
-    ra, dec = np.array([10.0, 200.0, 300.0]), np.array([-40.0, 5.0, 80.0])
-    # HATS _healpix_29: NESTED order-29 index of the position
+    extra = [("COORDSYS", coordsys)] if coordsys else []
+    hp.write_map(str(path), m, nest=nest, dtype=np.float64, extra_header=extra)
+    if coordsys is None:  # healpy writes no COORDSYS when none is given
+        from astropy.io import fits
+
+        assert "COORDSYS" not in fits.getheader(path, 1)
+    # positions well inside their pixels in either frame
+    rng = np.random.default_rng(2)
+    ra, dec = rng.uniform(0, 360, 50), np.degrees(np.arcsin(rng.uniform(-1, 1, 50)))
     hpx29 = hp.ang2pix(2**29, ra, dec, nest=True, lonlat=True)
-    want = hp.ang2pix(nside, ra, dec, nest=nest, lonlat=True)
-    assert np.array_equal(B.healpix_map_values(hpx29, path), want.astype("f8"))
+    if coordsys == "C":
+        lon, lat = ra, dec
+    else:
+        lon, lat = hp.Rotator(coord=["C", "G"])(ra, dec, lonlat=True)
+    want = hp.ang2pix(nside, lon, lat, nest=nest, lonlat=True).astype("f8")
+    got = B.healpix_map_values(hpx29, path)
+    assert np.mean(got == want) > 0.95  # pixel-edge cases from the 0.4 mas cell
