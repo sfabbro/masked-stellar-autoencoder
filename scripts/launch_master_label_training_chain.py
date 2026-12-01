@@ -1531,6 +1531,30 @@ STEPS["v11-pilot"] = dict(
 )
 
 
+# E(B-V) labels v7 (training/reddening_sed.py, scripts/build_reddening_labels_v7.py):
+# every colour of photometry_v1a (Gaia, SDSS, SkyMapper, PS1, CatWISE; 2MASS masked)
+# against intrinsic colours fitted per survey on low-dust msa-split-v1 FIT stars; a
+# data-driven reddening vector (2SLS with the SFD map as instrument, BP-RP scale of
+# Casagrande et al. 2021); fitted photometric, intrinsic and label noise; per-star GLS
+# E(B-V) with sigma and chi^2. Replaces the BP-RP-only v6 labels. CPU only.
+EBV_V7 = "reddening_labels_20261201_v7"
+STEPS["ebv-labels-v7"] = dict(
+    run_id=EBV_V7,
+    gpu=0,
+    ram=128,
+    cpu=16,
+    command=(
+        "python -u scripts/build_reddening_labels_v7.py"
+        f" --records {ROOT}{MASTER_R}/records --phot-root {PHOT_V1A}/dataset"
+        f" --split-freeze {ROOT}msa_split_v1"
+        " --conatal-tar /arc/projects/astroai/msa/analysis/consistency/diag_data_vizier_cfa.tar.gz"
+        f" --compare {ROOT}reddening_labels_20261118_v6/v5_reddening.npz"
+        ' --workers 16 --out "$experiment_output"'
+    ),
+    files=[],
+)
+
+
 # Read-only audit of every HATS catalogue under /arc/projects/hats, the community tree
 # Pensus maintains (docs/hats-survey-audit-20261124.md): directory listings, small
 # metadata files, every partition footer, a stratified sample of partitions (with a

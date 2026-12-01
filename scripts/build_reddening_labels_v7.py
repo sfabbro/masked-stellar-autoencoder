@@ -1,0 +1,591 @@
+#!/usr/bin/env python
+"""E(B-V) labels v7: every colour of photometry_v1a (training/reddening_sed.py).
+
+Stages (``--stages``, default all, in order):
+
+records     master label records -> one record per (star, survey), one survey per
+            dependency group (same spectra), quality and sentinel cuts
+            -> ``records_selected.parquet``
+photometry  photometry_v1a partitions -> rows of labelled stars, contract quality
+            rules applied (``v11/contract.yaml``, ``gaia_keyed_v1a``)
+            -> ``photometry_labelled.parquet``
+fit         fit intrinsic colours, reddening vector and noise on msa-split-v1 FIT
+            stars; estimate E(B-V) for every labelled star
+            -> ``ebv_labels.parquet``, ``model.npz``, ``fit_diagnostics.json``
+qa          calibration checks (held-out low-dust stars against the map, chi^2,
+            wide binaries, cluster members, v6 comparison) -> ``qa.json``,
+            ``report.md``
+
+Outputs go to ``--out`` (on CANFAR a run directory under
+/arc/projects/astroai/msa/runs/). Labels are E(B-V) on the SFD scale of the
+Casagrande et al. (2021) law; see the module docstring for the model.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from masked_stellar_autoencoder.training import reddening_sed as R  # noqa: E402
+
+STAGES = ("records", "photometry", "fit", "qa")
+REF = "gaia_g"
+BANDS = [
+    "gaia_g", "gaia_bp", "gaia_rp",
+    "sdss_u", "sdss_g", "sdss_r", "sdss_i", "sdss_z",
+    "skymapper_u", "skymapper_v", "skymapper_g", "skymapper_r", "skymapper_i", "skymapper_z",
+    "ps1_g", "ps1_r", "ps1_i", "ps1_z", "ps1_y",
+    "catwise_w1", "catwise_w2",
+]  # fmt: skip
+# One survey per dependency group (same spectra): the first listed wins. Order of
+# finetune-multisurvey-20261121-v10.yaml spectra_groups, plus DESI and LAMOST MRS.
+PRIORITY = [
+    "sdss_dr19_astra_aspcap", "apogee_dr17", "sdss_dr19_astra_astronn",
+    "sdss_dr19_astra_thepayne", "sdss_dr19_astra_apogeenet",
+    "sdss_dr20_bossnet", "sdss_dr20_astra_slam",
+    "lamost_vmp_li2018", "lamost_cat_li2025", "lamost_dr12_lrs",
+    "lamost_dr12_mrs", "lamost_dr12_mrs_cnn", "desi_dr1", "desi_dr1_sp",
+]  # fmt: skip
+# Excluded in v10 (their [Fe/H] floors and scale problems); kept out here too.
+EXCLUDE = [
+    "sdss_dr19_astra_thepayne",
+    "sdss_dr19_astra_apogeenet",
+    "sdss_dr19_astra_astronn",
+]
+RECORD_CUTS = {"sdss_dr20_astra_slam": {"teff": (None, 3800.0)}}
+# Known placeholder ids (DESI DR1: 1,033,535 records with source_id 999999).
+SENTINEL_IDS = [999999]
+MAX_RECORDS_PER_ID = 100  # more records of one id in one survey: a placeholder
+RECORD_COLUMNS = ["survey", "dependency_group", "source_id", "teff", "e_teff",
+                  "logg", "e_logg", "fe_h", "e_fe_h", "fit_ok", "snr"]  # fmt: skip
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+# ---------------------------------------------------------------------------
+# records
+# ---------------------------------------------------------------------------
+
+
+def select_records(frames: list[pd.DataFrame]) -> tuple[pd.DataFrame, dict]:
+    """Quality cuts, sentinel ids, best record per (star, survey), one survey per
+    dependency group."""
+    info: dict = {"surveys": {}}
+    keep = []
+    for t in frames:
+        s = str(t["survey"].iloc[0]) if len(t) else "?"
+        n0 = len(t)
+        if s in EXCLUDE:
+            info["surveys"][s] = {"records": n0, "excluded": True}
+            continue
+        ok = t["fit_ok"].fillna(False).to_numpy(bool) & (t["source_id"].to_numpy() > 0)
+        for c in ("teff", "logg", "fe_h"):
+            ok &= np.isfinite(t[c].to_numpy("f8"))
+        ok &= (t["teff"].to_numpy("f8") > 2500) & (t["teff"].to_numpy("f8") < 12000)
+        for col, (lo, hi) in RECORD_CUTS.get(s, {}).items():
+            v = t[col].to_numpy("f8")
+            if lo is not None:
+                ok &= v >= lo
+            if hi is not None:
+                ok &= v < hi
+        sid = t["source_id"].to_numpy("i8")
+        vc = pd.Series(sid).value_counts()
+        bad_ids = set(SENTINEL_IDS) | set(vc.index[vc > MAX_RECORDS_PER_ID].tolist())
+        sent = np.isin(sid, list(bad_ids))
+        u = t[ok & ~sent]
+        # best record per star within the survey: highest S/N, else first
+        u = u.assign(_snr=u["snr"].fillna(-np.inf)).sort_values(
+            ["source_id", "_snr"], ascending=[True, False], kind="stable"
+        )
+        u = u.drop_duplicates("source_id").drop(columns="_snr")
+        info["surveys"][s] = {
+            "records": n0, "pass_quality": int(ok.sum()),
+            "sentinel_records": int(sent.sum()),
+            "sentinel_ids": sorted(int(i) for i in bad_ids if i in set(vc.index)),
+            "stars": int(len(u)),
+        }  # fmt: skip
+        keep.append(u)
+    r = pd.concat(keep, ignore_index=True)
+    rank = {s: i for i, s in enumerate(PRIORITY)}
+    r["_rank"] = r["survey"].map(rank).fillna(len(rank)).astype(int)
+    grp = r["dependency_group"].fillna("").astype(str)
+    grp = grp.where(grp != "", "solo:" + r["survey"].astype(str))
+    r["_grp"] = grp
+    r = r.sort_values(["source_id", "_grp", "_rank", "survey"], kind="stable")
+    before = len(r)
+    r = r.drop_duplicates(["source_id", "_grp"]).drop(columns=["_rank", "_grp"])
+    info["dropped_same_spectra"] = int(before - len(r))
+    info["records"] = int(len(r))
+    info["stars"] = int(r["source_id"].nunique())
+    return r.reset_index(drop=True), info
+
+
+def stage_records(a, out: Path):
+    files = sorted(Path(a.records).glob("*.parquet"))
+    if not files:
+        raise SystemExit(f"no record files in {a.records}")
+    frames = []
+    for f in files:
+        t = pd.read_parquet(f, columns=RECORD_COLUMNS)
+        if len(t):
+            frames.append(t)
+        log(f"read {f.name}: {len(t)} records")
+    r, info = select_records(frames)
+    r.to_parquet(out / "records_selected.parquet", index=False)
+    (out / "records_info.json").write_text(json.dumps(info, indent=1) + "\n")
+    log(f"records: {info['records']} records of {info['stars']} stars")
+
+
+# ---------------------------------------------------------------------------
+# photometry
+# ---------------------------------------------------------------------------
+
+
+def _reader():
+    from masked_stellar_autoencoder.v11.schema import ContractReader, load_registry
+
+    reg = load_registry()
+    return reg, ContractReader(reg, "gaia_keyed_v1a", bands=BANDS)
+
+
+def _phot_partition(args):
+    path, ids_path, out_dir = args
+    import pyarrow.parquet as pq
+
+    reg, rd = _reader()
+    ids = np.load(ids_path)
+    pf = pq.ParquetFile(path)
+    have = set(pf.schema_arrow.names)
+    cols = sorted(set(rd.columns(have)) | {"source_id", "sfd_ebv"})
+    t = pf.read(columns=cols)
+    sid = t.column("source_id").to_numpy()
+    pos = np.searchsorted(ids, sid)
+    hit = (pos < len(ids)) & (ids[np.minimum(pos, len(ids) - 1)] == sid)
+    if not hit.any():
+        return path, 0
+    t = t.filter(hit)
+    arr = rd.read(t)
+    bi = [reg.index(b) for b in BANDS]
+    df = pd.DataFrame({"source_id": t.column("source_id").to_numpy(),
+                       "sfd_ebv": t.column("sfd_ebv").to_numpy(zero_copy_only=False)})  # fmt: skip
+    for b, i in zip(BANDS, bi, strict=True):
+        df[f"m_{b}"] = arr.values[:, i]
+        df[f"e_{b}"] = arr.errors[:, i]
+    name = Path(path).with_suffix("").name
+    norder = Path(path).parent.parent.name
+    df.to_parquet(Path(out_dir) / f"{norder}_{name}.parquet", index=False)
+    return path, len(df)
+
+
+def stage_photometry(a, out: Path):
+    r = pd.read_parquet(out / "records_selected.parquet", columns=["source_id"])
+    ids = np.unique(r["source_id"].to_numpy("i8"))
+    ids_path = out / "label_ids.npy"
+    np.save(ids_path, ids)
+    files = sorted(Path(a.phot_root).glob("Norder=*/Dir=*/Npix=*.parquet"))
+    if a.max_partitions:
+        files = files[: a.max_partitions]
+    work = out / "photometry_parts"
+    work.mkdir(exist_ok=True)
+    log(f"photometry: {len(files)} partitions, {len(ids)} labelled ids")
+    jobs = [(str(f), str(ids_path), str(work)) for f in files]
+    n = 0
+    with ProcessPoolExecutor(a.workers) as ex:
+        for i, (_p, k) in enumerate(ex.map(_phot_partition, jobs)):
+            n += k
+            if i % 100 == 0:
+                log(f"  {i + 1}/{len(jobs)} partitions, {n} rows")
+    parts = sorted(work.glob("*.parquet"))
+    df = pd.concat([pd.read_parquet(p) for p in parts], ignore_index=True)
+    df = df.drop_duplicates("source_id")
+    df.to_parquet(out / "photometry_labelled.parquet", index=False)
+    log(f"photometry: {len(df)} labelled stars with photometry")
+
+
+# ---------------------------------------------------------------------------
+# fit and estimate
+# ---------------------------------------------------------------------------
+
+
+def _roles(source_id, freeze):
+    from masked_stellar_autoencoder.data.msa_split import MsaSplit
+
+    return MsaSplit.from_freeze(freeze).partition(source_id)
+
+
+def load_joined(out: Path):
+    ph = pd.read_parquet(out / "photometry_labelled.parquet")
+    rec = pd.read_parquet(out / "records_selected.parquet")
+    ph = ph.sort_values("source_id", kind="stable").reset_index(drop=True)
+    pos = np.searchsorted(ph["source_id"].to_numpy(), rec["source_id"].to_numpy())
+    pos = np.minimum(pos, len(ph) - 1)
+    hit = ph["source_id"].to_numpy()[pos] == rec["source_id"].to_numpy()
+    rec = rec[hit].reset_index(drop=True)
+    rec["star"] = pos[hit]
+    mags = ph[[f"m_{b}" for b in BANDS]].to_numpy("f4")
+    errs = ph[[f"e_{b}" for b in BANDS]].to_numpy("f4")
+    return ph, rec, mags, errs
+
+
+def stage_fit(a, out: Path):
+    ph, rec, mags, errs = load_joined(out)
+    log(f"fit: {len(rec)} records of {rec['star'].nunique()} stars with photometry")
+    surveys = sorted(rec["survey"].unique())
+    groups = ["_pooled", *surveys]
+    gidx = rec["survey"].map({s: i + 1 for i, s in enumerate(surveys)}).to_numpy("i8")
+    role = _roles(ph["source_id"].to_numpy("i8"), a.split_freeze)
+    ph["role"] = role
+    star = rec["star"].to_numpy("i8")
+    fit = role[star] == 0
+    rng = np.random.default_rng(a.seed)
+    if fit.sum() > a.max_fit_records:
+        idx = np.flatnonzero(fit)
+        fit = np.zeros(len(rec), bool)
+        fit[rng.choice(idx, a.max_fit_records, replace=False)] = True
+    sub = np.flatnonzero(fit)
+    e_lab = rec[["e_teff", "e_logg", "e_fe_h"]].to_numpy("f8")
+    cfg = R.SedReddeningConfig(max_map_ebv=a.max_map_ebv, degree=a.degree,
+                               noise_max_stars=a.noise_max_stars, seed=a.seed)  # fmt: skip
+    model, diag = R.fit_model(
+        mags[star[sub]], errs[star[sub]], BANDS, REF,
+        rec["teff"].to_numpy("f8")[sub], rec["logg"].to_numpy("f8")[sub],
+        rec["fe_h"].to_numpy("f8")[sub], e_lab[sub], gidx[sub], groups,
+        ph["sfd_ebv"].to_numpy("f8")[star[sub]], np.ones(len(sub), bool),
+        config=cfg, log=log,
+    )  # fmt: skip
+    np.savez(out / "model.npz", **model.to_dict())
+    log("estimate: all labelled stars")
+    est = R.estimate(
+        model, mags, errs, rec["teff"].to_numpy("f8"), rec["logg"].to_numpy("f8"),
+        rec["fe_h"].to_numpy("f8"), e_lab, gidx, star, len(ph),
+    )  # fmt: skip
+    std_resid = est.pop("std_resid")
+    res = pd.DataFrame({"source_id": ph["source_id"].to_numpy("i8")})
+    for k, v in est.items():
+        res[k] = v.astype("f4") if v.dtype.kind == "f" else v
+    res["sfd_ebv"] = ph["sfd_ebv"].to_numpy("f4")
+    res["role"] = role.astype("i1")
+    res["phot_g_mean_mag"] = ph[f"m_{REF}"].to_numpy("f4")
+    tw = np.bincount(star, weights=rec["teff"].to_numpy("f8"), minlength=len(ph))
+    nr = np.bincount(star, minlength=len(ph))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        res["teff_mean"] = (tw / nr).astype("f4")
+    first = rec.drop_duplicates("star")
+    res["survey_first"] = ""
+    res.loc[first["star"].to_numpy(), "survey_first"] = first["survey"].to_numpy()
+    res.to_parquet(out / "ebv_labels.parquet", index=False)
+    cr = colour_residuals(res, std_resid, model.colour_names, a.max_map_ebv)
+    (out / "colour_residuals.json").write_text(json.dumps(cr, indent=1) + "\n")
+    diag["groups"] = groups
+    diag["colours"] = model.colour_names
+    diag["n_stars"] = int(len(res))
+    diag["n_labelled"] = int(np.isfinite(res["ebv"]).sum())
+    diag["kappa"] = dict(
+        zip(BANDS, np.round(model.noise.kappa, 3).tolist(), strict=True)
+    )
+    diag["label_noise"] = {
+        g: {"lambda": np.round(model.noise.lam[i], 3).tolist(),
+            "sigma": np.round(model.noise.sig[i], 4).tolist()}
+        for i, g in enumerate(groups)
+    }  # fmt: skip
+    diag["groups_with_own_model"] = [
+        g for i, g in enumerate(groups) if np.isfinite(model.intrinsic.coef[i]).any()
+    ]
+    (out / "fit_diagnostics.json").write_text(json.dumps(diag, indent=1) + "\n")
+    log(f"fit: {diag['n_labelled']} of {diag['n_stars']} stars labelled")
+
+
+def colour_residuals(res: pd.DataFrame, std_resid, names, max_map: float) -> dict:
+    """Median and NMAD of each colour's standardised residual (r - k E)/sqrt(C_jj)
+    on held-out stars, overall and by G: a band with a bias or under-quoted
+    errors in some magnitude range stands out (calibrated: median 0, NMAD <= 1,
+    below 1 where other colours carry the same error)."""
+    held = (res["role"].to_numpy() != 0) & np.isfinite(res["ebv"].to_numpy())
+    g = res["phot_g_mean_mag"].to_numpy()
+    out = {}
+    for name, sel in (
+        ("held_out", held),
+        ("held_out_low_dust", held & (res["sfd_ebv"].to_numpy() < max_map)),
+    ):
+        t = {}
+        for j, c in enumerate(names):
+            x = std_resid[sel, j]
+            ok = np.isfinite(x)
+            if ok.sum() < 50:
+                continue
+            row = {
+                "n": int(ok.sum()),
+                "median": round(float(np.median(x[ok])), 3),
+                "nmad": round(_nmad(x[ok]), 3),
+            }
+            by = {}
+            for lo, hi in zip(G_EDGES[:-1], G_EDGES[1:], strict=True):
+                m = ok & (g[sel] >= lo) & (g[sel] < hi)
+                if m.sum() >= 30:
+                    by[f"{lo:g}-{hi:g}"] = [
+                        round(float(np.median(x[m])), 2),
+                        round(_nmad(x[m]), 2),
+                        int(m.sum()),
+                    ]
+            row["by_G"] = by
+            t[c] = row
+        out[name] = t
+    return out
+
+
+# ---------------------------------------------------------------------------
+# QA
+# ---------------------------------------------------------------------------
+
+G_EDGES = (-np.inf, 13.5, 15, 16, 17, 18, np.inf)
+TEFF_EDGES = (0, 4000, 4500, 5000, 5500, 6000, 6500, 7500, np.inf)
+MAP_EDGES = (0.0, 0.02, 0.05, 0.1, 0.3, 1.0, 5.0)
+
+
+def _nmad(x):
+    x = np.asarray(x, "f8")
+    x = x[np.isfinite(x)]
+    return (
+        float(1.4826 * np.median(np.abs(x - np.median(x)))) if len(x) else float("nan")
+    )
+
+
+def _pull_stats(pull):
+    pull = pull[np.isfinite(pull)]
+    if not len(pull):
+        return {"n": 0}
+    return {"n": int(len(pull)), "median": round(float(np.median(pull)), 3),
+            "nmad": round(_nmad(pull), 3),
+            "within_1": round(float(np.mean(np.abs(pull) < 1)), 3)}  # fmt: skip
+
+
+def _binned(df, col, edges, fn):
+    out = {}
+    for lo, hi in zip(edges[:-1], edges[1:], strict=True):
+        m = (df[col] >= lo) & (df[col] < hi)
+        if m.sum():
+            out[f"{lo:g}-{hi:g}"] = fn(df[m])
+    return out
+
+
+def qa_tables(e: pd.DataFrame, max_map: float = 0.02) -> dict:
+    """Checks that need no other input. Held out = not FIT."""
+    q: dict = {}
+    ok = np.isfinite(e["ebv"]) & np.isfinite(e["e_ebv"])
+    held = e[ok & (e["role"] != 0)]
+    low = held[held["sfd_ebv"] < max_map]
+    # At low map E(B-V) the star is behind (nearly) all the dust: E ~ map.
+    pull = lambda d: _pull_stats(((d["ebv"] - d["sfd_ebv"]) / d["e_ebv"]).to_numpy())  # noqa: E731
+    q["low_dust_pull_vs_map"] = {
+        "all": pull(low),
+        "by_G": _binned(low, "phot_g_mean_mag", G_EDGES, pull),
+        "by_teff": _binned(low, "teff_mean", TEFF_EDGES, pull),
+        "by_survey": {
+            s: pull(d) for s, d in low.groupby("survey_first") if len(d) >= 200
+        },
+        "note": "map error not included: an NMAD a little above 1 is expected",
+    }
+    q["low_dust_residual"] = {
+        "median": round(float(np.median(low["ebv"] - low["sfd_ebv"])), 4),
+        "nmad": round(_nmad(low["ebv"] - low["sfd_ebv"]), 4),
+        "median_sigma": round(float(np.median(low["e_ebv"])), 4),
+        "median_sigma_bprp": round(float(np.nanmedian(low["e_ebv_bprp"])), 4),
+        "nmad_bprp": round(_nmad(low["ebv_bprp"] - low["sfd_ebv"]), 4),
+    }
+    dof = held["dof"].clip(lower=1)
+    from scipy.stats import chi2 as chi2_dist
+
+    p = chi2_dist.sf(held["chi2"], dof)
+    q["chi2"] = {
+        "median_chi2_per_dof": round(float(np.median(held["chi2"] / dof)), 3),
+        "frac_p_below_1e-3": round(float(np.mean(p < 1e-3)), 4),
+        "frac_rejected_colour": round(float(np.mean(held["flags"] & R.FLAG_REJECTED > 0)), 4),
+        "by_n_colours": {
+            int(k): round(float(np.median(d["chi2"] / d["dof"].clip(lower=1))), 3)
+            for k, d in held.groupby("n_colours") if len(d) >= 100
+        },
+    }  # fmt: skip
+    ratio = lambda d: round(float(np.median(d["ebv"] / d["sfd_ebv"])), 3)  # noqa: E731
+    q["ratio_to_map"] = _binned(held[held["sfd_ebv"] > 0], "sfd_ebv", MAP_EDGES, ratio)
+    above = held["ebv"] - held["sfd_ebv"] > 3 * held["e_ebv"]
+    q["frac_above_map_3sigma"] = round(float(above.mean()), 4)
+    q["sigma_by_G"] = _binned(held, "phot_g_mean_mag", G_EDGES,
+                              lambda d: round(float(np.median(d["e_ebv"])), 4))  # fmt: skip
+    q["n"] = {"stars": int(len(e)), "labelled": int(ok.sum()), "held_out": int(len(held)),
+              "held_out_low_dust": int(len(low))}  # fmt: skip
+    return q
+
+
+def qa_pairs(e: pd.DataFrame, pair1, pair2, pair_r=None, r_max=0.1) -> dict:
+    """Wide binaries share E(B-V): z = dE / sqrt(s1^2 + s2^2) should be N(0, 1)."""
+    idx = pd.Series(np.arange(len(e)), index=e["source_id"].to_numpy())
+    keep = (
+        np.ones(len(pair1), bool)
+        if pair_r is None
+        else (np.nan_to_num(pair_r, nan=1) < r_max)
+    )
+    i1 = idx.reindex(pair1[keep]).to_numpy()
+    i2 = idx.reindex(pair2[keep]).to_numpy()
+    both = np.isfinite(i1) & np.isfinite(i2)
+    i1, i2 = i1[both].astype(int), i2[both].astype(int)
+    E, s = e["ebv"].to_numpy("f8"), e["e_ebv"].to_numpy("f8")
+    d = E[i1] - E[i2]
+    z = d / np.hypot(s[i1], s[i2])
+    good = np.isfinite(z)
+    out = {"pairs": int(good.sum()), "median_dE": round(float(np.median(d[good])), 4) if good.any() else None,
+           "z": _pull_stats(z)}  # fmt: skip
+    if "ebv_bprp" in e:
+        Eb, sb = e["ebv_bprp"].to_numpy("f8"), e["e_ebv_bprp"].to_numpy("f8")
+        out["z_bprp_only"] = _pull_stats((Eb[i1] - Eb[i2]) / np.hypot(sb[i1], sb[i2]))
+    return out
+
+
+def qa_compare(e: pd.DataFrame, path) -> dict:
+    v = np.load(path)
+    other = pd.DataFrame({"source_id": v["source_id"], "ebv_old": v["ebv_star"],
+                          "e_old": v["e_ebv_star"]})  # fmt: skip
+    m = e.merge(other, on="source_id", how="inner")
+    ok = np.isfinite(m["ebv"]) & np.isfinite(m["ebv_old"])
+    m = m[ok]
+    d = m["ebv"] - m["ebv_old"]
+    return {"n": int(len(m)), "median_diff": round(float(np.median(d)), 4),
+            "nmad_diff": round(_nmad(d), 4),
+            "median_sigma_new": round(float(np.median(m["e_ebv"])), 4),
+            "median_sigma_old": round(float(np.median(m["e_old"])), 4),
+            "diff_by_map": _binned(m.assign(_d=d), "sfd_ebv", MAP_EDGES,
+                                   lambda x: round(float(np.median(x["_d"])), 4))}  # fmt: skip
+
+
+def stage_qa(a, out: Path):
+    e = pd.read_parquet(out / "ebv_labels.parquet")
+    q = {"tables": qa_tables(e, a.max_map_ebv)}
+    cdir = a.conatal_dir
+    if a.conatal_tar and not cdir:
+        import tarfile
+
+        dest = out / "conatal"
+        dest.mkdir(exist_ok=True)
+        with tarfile.open(a.conatal_tar) as tf:
+            tf.extractall(dest, filter="data")
+        hits = sorted(dest.rglob("elbadry.tsv"))
+        cdir = str(hits[0].parent) if hits else None
+    if cdir:
+        from masked_stellar_autoencoder.qa.conatal import targets_from_vizier
+
+        t = targets_from_vizier(cdir)
+        q["wide_binaries"] = qa_pairs(e, t["pair1"], t["pair2"], t["pair_r"])
+    if a.compare:
+        q["compare_v6"] = qa_compare(e, a.compare)
+    (out / "qa.json").write_text(json.dumps(q, indent=1) + "\n")
+    (out / "report.md").write_text(report(q, out))
+    log("qa written")
+
+
+def report(q: dict, out: Path) -> str:
+    t = q["tables"]
+    lines = ["# E(B-V) labels v7: QA", "",
+             f"Stars {t['n']['stars']}, labelled {t['n']['labelled']}, held out (not FIT) {t['n']['held_out']}.", "",
+             "## Low-dust held-out stars (map < 0.02): pull (E - map) / sigma", "",
+             "| set | n | median | NMAD | \\|pull\\| < 1 |", "|---|--:|--:|--:|--:|"]  # fmt: skip
+
+    def row(name, s):
+        if s.get("n"):
+            lines.append(
+                f"| {name} | {s['n']} | {s['median']} | {s['nmad']} | {s['within_1']} |"
+            )
+
+    lp = t["low_dust_pull_vs_map"]
+    row("all", lp["all"])
+    for k, s in lp["by_G"].items():
+        row(f"G {k}", s)
+    for k, s in lp["by_teff"].items():
+        row(f"Teff {k}", s)
+    for k, s in lp["by_survey"].items():
+        row(k, s)
+    r = t["low_dust_residual"]
+    lines += ["", f"Residual E - map: median {r['median']}, NMAD {r['nmad']}; median sigma {r['median_sigma']} "
+              f"(BP-RP alone: NMAD {r['nmad_bprp']}, sigma {r['median_sigma_bprp']}).", "",
+              "## chi^2 of the colour fit (held out)", "", f"```\n{json.dumps(t['chi2'], indent=1)}\n```", "",
+              "## E / map by map bin (held out)", "", f"```\n{json.dumps(t['ratio_to_map'], indent=1)}\n```",
+              f"Fraction above the map by > 3 sigma: {t['frac_above_map_3sigma']}.", "",
+              "## Median sigma by G", "", f"```\n{json.dumps(t['sigma_by_G'], indent=1)}\n```"]  # fmt: skip
+    if "wide_binaries" in q:
+        lines += ["", "## Wide binaries (El-Badry+2021 MSMS, R < 0.1): z = dE / sqrt(s1^2 + s2^2)", "",
+                  f"```\n{json.dumps(q['wide_binaries'], indent=1)}\n```"]  # fmt: skip
+    cr = out / "colour_residuals.json"
+    if cr.exists():
+        c = json.loads(cr.read_text()).get("held_out_low_dust", {})
+        lines += ["", "## Standardised colour residuals, held-out low-dust stars (median / NMAD by G)", "",
+                  "| colour | n | median | NMAD | by G: median, NMAD, n |", "|---|--:|--:|--:|---|"]  # fmt: skip
+        for name, r in c.items():
+            byg = "; ".join(
+                f"{k}: {v[0]}, {v[1]}, {v[2]}" for k, v in r["by_G"].items()
+            )
+            lines.append(f"| {name} | {r['n']} | {r['median']} | {r['nmad']} | {byg} |")
+    if "compare_v6" in q:
+        lines += ["", "## Against the v6 labels (BP-RP only)", "",
+                  f"```\n{json.dumps(q['compare_v6'], indent=1)}\n```"]  # fmt: skip
+    fd = out / "fit_diagnostics.json"
+    if fd.exists():
+        d = json.loads(fd.read_text())
+        lines += ["", "## Fitted model", "", f"Colours: {', '.join(d['colours'])}", "",
+                  f"Photometric error scales kappa: `{json.dumps(d['kappa'])}`", "",
+                  f"Groups with their own intrinsic-colour model: {', '.join(d['groups_with_own_model'])}", "",
+                  "Reddening ratios rho_j = E(c_j)/E(BP-RP) at x = 1 (last iteration): "
+                  f"`{np.round(d['iterations'][-1]['rho_a'], 3).tolist()}`"]  # fmt: skip
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument("--records", help="master records/ directory")
+    p.add_argument("--phot-root", help="photometry_v1a dataset/ directory")
+    p.add_argument(
+        "--split-freeze", default="/arc/projects/astroai/msa/runs/msa_split_v1"
+    )
+    p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--stages", default=",".join(STAGES))
+    p.add_argument("--workers", type=int, default=8)
+    p.add_argument(
+        "--max-partitions", type=int, default=0, help="debug: first N partitions"
+    )
+    p.add_argument("--max-map-ebv", type=float, default=0.02)
+    p.add_argument("--degree", type=int, default=4)
+    p.add_argument("--max-fit-records", type=int, default=6_000_000)
+    p.add_argument("--noise-max-stars", type=int, default=200_000)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument(
+        "--conatal-dir", help="directory with elbadry.tsv and hr23_members.tsv"
+    )
+    p.add_argument(
+        "--conatal-tar", help="tar.gz of those VizieR dumps (extracted into --out)"
+    )
+    p.add_argument("--compare", help="v6 labels npz (source_id, ebv_star, e_ebv_star)")
+    a = p.parse_args(argv)
+    a.out.mkdir(parents=True, exist_ok=True)
+    stages = [s for s in a.stages.split(",") if s]
+    bad = sorted(set(stages) - set(STAGES))
+    if bad:
+        raise SystemExit(f"unknown stages {bad}")
+    for s in STAGES:
+        if s in stages:
+            log(f"stage {s}")
+            globals()[f"stage_{s}"](a, a.out)
+
+
+if __name__ == "__main__":
+    main()
