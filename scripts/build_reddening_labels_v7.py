@@ -79,9 +79,10 @@ def log(*a):
 # ---------------------------------------------------------------------------
 
 
-def select_records(frames: list[pd.DataFrame]) -> tuple[pd.DataFrame, dict]:
+def select_records(frames) -> tuple[pd.DataFrame, dict]:
     """Quality cuts, sentinel ids, best record per (star, survey), one survey per
-    dependency group."""
+    dependency group. ``frames`` may be a generator (one survey file at a time:
+    44M raw records do not fit in a small session)."""
     info: dict = {"surveys": {}}
     keep = []
     for t in frames:
@@ -116,14 +117,30 @@ def select_records(frames: list[pd.DataFrame]) -> tuple[pd.DataFrame, dict]:
             "sentinel_ids": sorted(int(i) for i in bad_ids if i in set(vc.index)),
             "stars": int(len(u)),
         }  # fmt: skip
-        keep.append(u)
-    r = pd.concat(keep, ignore_index=True)
+        for c in ("survey", "dependency_group"):
+            v = u[c].astype(object)
+            u[c] = v.where(v.notna(), "").astype(str).astype("category")
+        keep.append(u.drop(columns=["fit_ok"]))
+        del t, u
+    from pandas.api.types import union_categoricals
+
+    cats = {
+        c: union_categoricals([k[c] for k in keep])
+        for c in ("survey", "dependency_group")
+    }
+    r = pd.concat([k.drop(columns=list(cats)) for k in keep], ignore_index=True)
+    for c, v in cats.items():
+        r[c] = v
     rank = {s: i for i, s in enumerate(PRIORITY)}
-    r["_rank"] = r["survey"].map(rank).fillna(len(rank)).astype(int)
-    grp = r["dependency_group"].fillna("").astype(str)
-    grp = grp.where(grp != "", "solo:" + r["survey"].astype(str))
-    r["_grp"] = grp
-    r = r.sort_values(["source_id", "_grp", "_rank", "survey"], kind="stable")
+    scat = r["survey"].cat.categories
+    r["_rank"] = np.array([rank.get(c, len(rank)) for c in scat])[r["survey"].cat.codes]
+    # same-spectra key: the dependency group, or the survey itself when it has none
+    dep = r["dependency_group"]
+    empty = np.array([c == "" for c in dep.cat.categories])[dep.cat.codes]
+    r["_grp"] = np.where(
+        empty, -1 - r["survey"].cat.codes.to_numpy("i8"), dep.cat.codes.to_numpy("i8")
+    )
+    r = r.sort_values(["source_id", "_grp", "_rank"], kind="stable")
     before = len(r)
     r = r.drop_duplicates(["source_id", "_grp"]).drop(columns=["_rank", "_grp"])
     info["dropped_same_spectra"] = int(before - len(r))
@@ -136,13 +153,19 @@ def stage_records(a, out: Path):
     files = sorted(Path(a.records).glob("*.parquet"))
     if not files:
         raise SystemExit(f"no record files in {a.records}")
-    frames = []
-    for f in files:
-        t = pd.read_parquet(f, columns=RECORD_COLUMNS)
-        if len(t):
-            frames.append(t)
-        log(f"read {f.name}: {len(t)} records")
-    r, info = select_records(frames)
+
+    def frames():
+        import pyarrow.parquet as pq
+
+        for f in files:
+            t = pq.read_table(f, columns=RECORD_COLUMNS).to_pandas(
+                strings_to_categorical=True
+            )
+            log(f"read {f.name}: {len(t)} records")
+            if len(t):
+                yield t
+
+    r, info = select_records(frames())
     r.to_parquet(out / "records_selected.parquet", index=False)
     (out / "records_info.json").write_text(json.dumps(info, indent=1) + "\n")
     log(f"records: {info['records']} records of {info['stars']} stars")
@@ -242,9 +265,11 @@ def load_joined(out: Path):
 def stage_fit(a, out: Path):
     ph, rec, mags, errs = load_joined(out)
     log(f"fit: {len(rec)} records of {rec['star'].nunique()} stars with photometry")
-    surveys = sorted(rec["survey"].unique())
+    sv = rec["survey"].astype("category")
+    surveys = sorted(str(c) for c in sv.cat.categories)
     groups = ["_pooled", *surveys]
-    gidx = rec["survey"].map({s: i + 1 for i, s in enumerate(surveys)}).to_numpy("i8")
+    code_to_group = np.array([surveys.index(str(c)) + 1 for c in sv.cat.categories])
+    gidx = code_to_group[sv.cat.codes.to_numpy()]
     role = _roles(ph["source_id"].to_numpy("i8"), a.split_freeze)
     ph["role"] = role
     star = rec["star"].to_numpy("i8")
