@@ -63,9 +63,11 @@ EXCLUDE = [
     "sdss_dr19_astra_astronn",
 ]
 RECORD_CUTS = {"sdss_dr20_astra_slam": {"teff": (None, 3800.0)}}
-# Known placeholder ids (DESI DR1: 1,033,535 records with source_id 999999).
-SENTINEL_IDS = [999999]
-MAX_RECORDS_PER_ID = 100  # more records of one id in one survey: a placeholder
+# Known placeholder ids: 0 (no match, most surveys) and 999999 (DESI DR1 and its SP
+# twin: 1,033,535 records each). Ids with many records in one survey are only
+# reported: AMBRE FEROS and JINAbase hold real stars observed > 100 times.
+SENTINEL_IDS = [0, 999999]
+MAX_RECORDS_PER_ID = 100  # report ids with more records than this in one survey
 RECORD_COLUMNS = ["survey", "dependency_group", "source_id", "teff", "e_teff",
                   "logg", "e_logg", "fe_h", "e_fe_h", "fit_ok", "snr"]  # fmt: skip
 
@@ -103,7 +105,10 @@ def select_records(frames) -> tuple[pd.DataFrame, dict]:
                 ok &= v < hi
         sid = t["source_id"].to_numpy("i8")
         vc = pd.Series(sid).value_counts()
-        bad_ids = set(SENTINEL_IDS) | set(vc.index[vc > MAX_RECORDS_PER_ID].tolist())
+        bad_ids = set(SENTINEL_IDS)
+        heavy = sorted(
+            int(i) for i in vc.index[vc > MAX_RECORDS_PER_ID] if i not in bad_ids
+        )
         sent = np.isin(sid, list(bad_ids))
         u = t[ok & ~sent]
         # best record per star within the survey: highest S/N, else first
@@ -115,6 +120,7 @@ def select_records(frames) -> tuple[pd.DataFrame, dict]:
             "records": n0, "pass_quality": int(ok.sum()),
             "sentinel_records": int(sent.sum()),
             "sentinel_ids": sorted(int(i) for i in bad_ids if i in set(vc.index)),
+            "ids_over_max_records": heavy,
             "stars": int(len(u)),
         }  # fmt: skip
         for c in ("survey", "dependency_group"):
