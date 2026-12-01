@@ -296,3 +296,18 @@ def test_select_records_sentinels_and_same_spectra():
     assert sorted(s11["survey"]) == ["desi_dr1", "lamost_dr12_lrs"]
     assert s11[s11["survey"] == "desi_dr1"]["snr"].iloc[0] == 151
     assert set(r[r["source_id"] == 13]["survey"]) == {"desi_dr1_sp"}
+
+
+@pytest.mark.parametrize("nest", [False, True])
+def test_healpix_map_lookup_from_hats_index(tmp_path, nest):
+    hp = pytest.importorskip("healpy")
+    B = _builder()
+    nside = 16
+    m = np.arange(hp.nside2npix(nside), dtype="f8")
+    path = tmp_path / "m.fits"
+    hp.write_map(str(path), m, nest=nest, dtype=np.float64)
+    ra, dec = np.array([10.0, 200.0, 300.0]), np.array([-40.0, 5.0, 80.0])
+    # HATS _healpix_29: NESTED order-29 index of the position
+    hpx29 = hp.ang2pix(2**29, ra, dec, nest=True, lonlat=True)
+    want = hp.ang2pix(nside, ra, dec, nest=nest, lonlat=True)
+    assert np.array_equal(B.healpix_map_values(hpx29, path), want.astype("f8"))

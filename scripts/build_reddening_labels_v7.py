@@ -197,7 +197,7 @@ def _phot_partition(args):
     ids = np.load(ids_path)
     pf = pq.ParquetFile(path)
     have = set(pf.schema_arrow.names)
-    cols = sorted(set(rd.columns(have)) | {"source_id", "sfd_ebv"})
+    cols = sorted(set(rd.columns(have)) | {"source_id", "sfd_ebv", "_healpix_29"})
     t = pf.read(columns=cols)
     sid = t.column("source_id").to_numpy()
     pos = np.searchsorted(ids, sid)
@@ -208,7 +208,8 @@ def _phot_partition(args):
     arr = rd.read(t)
     bi = [reg.index(b) for b in BANDS]
     df = pd.DataFrame({"source_id": t.column("source_id").to_numpy(),
-                       "sfd_ebv": t.column("sfd_ebv").to_numpy(zero_copy_only=False)})  # fmt: skip
+                       "sfd_ebv": t.column("sfd_ebv").to_numpy(zero_copy_only=False),
+                       "hpx29": t.column("_healpix_29").to_numpy()})  # fmt: skip
     for b, i in zip(BANDS, bi, strict=True):
         df[f"m_{b}"] = arr.values[:, i]
         df[f"e_{b}"] = arr.errors[:, i]
@@ -248,6 +249,56 @@ def stage_photometry(a, out: Path):
 # ---------------------------------------------------------------------------
 
 
+def healpix_map_values(hpx29: np.ndarray, path) -> np.ndarray:
+    """Values of a full-sky HEALPix map (any NSIDE, RING or NESTED as its header
+    says) at stars given by their order-29 NESTED index (the HATS
+    ``_healpix_29``): the order-29 cell lies inside one map pixel, so this is
+    the map's own nearest-pixel value."""
+    import healpy as hp
+    from astropy.io import fits
+
+    with fits.open(path) as h:
+        hdr = h[1].header
+        nested = str(hdr.get("ORDERING", "RING")).upper().startswith("NEST")
+    m = hp.read_map(path, nest=nested, dtype=np.float64)
+    nside = hp.npix2nside(len(m))
+    order = int(np.log2(nside))
+    pix = np.asarray(hpx29, "i8") >> (2 * (29 - order))
+    if not nested:
+        pix = hp.nest2ring(nside, pix)
+    v = m[pix]
+    v[~np.isfinite(v) | (v == hp.UNSEEN)] = np.nan
+    return v
+
+
+def attach_maps(ph: pd.DataFrame, a) -> dict:
+    """Add ``map_ebv`` (the calibration and instrument map) and, with CSFD,
+    ``csfd_ebv`` and its mask bits; returns provenance."""
+    info = {"map": a.map}
+    if a.map == "sfd":
+        ph["map_ebv"] = ph["sfd_ebv"].astype("f8")
+        info["path"] = "photometry_v1a sfd_ebv (SFD98, dustmaps-equivalent)"
+        return info
+    d = Path(a.csfd_dir)
+    ph["csfd_ebv"] = healpix_map_values(ph["hpx29"].to_numpy(), d / "csfd_ebv.fits")
+    ph["map_ebv"] = ph["csfd_ebv"]
+    info["path"] = str(d / "csfd_ebv.fits")
+    if (d / "mask.fits").exists():
+        ph["csfd_mask"] = np.nan_to_num(
+            healpix_map_values(ph["hpx29"].to_numpy(), d / "mask.fits")
+        ).astype("i4")
+    if (d / "sfd_ebv.fits").exists():
+        # consistency: the HEALPix SFD of the CSFD release against our SFD column
+        s_hp = healpix_map_values(ph["hpx29"].to_numpy(), d / "sfd_ebv.fits")
+        diff = s_hp - ph["sfd_ebv"].to_numpy("f8")
+        ok = np.isfinite(diff)
+        info["sfd_healpix_minus_column"] = {
+            "median": float(np.median(diff[ok])), "nmad": _nmad(diff[ok]),
+            "median_ratio": float(np.median(s_hp[ok] / np.maximum(ph["sfd_ebv"].to_numpy("f8")[ok], 1e-4))),
+        }  # fmt: skip
+    return info
+
+
 def _roles(source_id, freeze):
     from masked_stellar_autoencoder.data.msa_split import MsaSplit
 
@@ -277,6 +328,8 @@ def stage_fit(a, out: Path):
     code_to_group = np.array([surveys.index(str(c)) + 1 for c in sv.cat.categories])
     gidx = code_to_group[sv.cat.codes.to_numpy()]
     role = _roles(ph["source_id"].to_numpy("i8"), a.split_freeze)
+    map_info = attach_maps(ph, a)
+    log(f"map: {map_info}")
     ph["role"] = role
     star = rec["star"].to_numpy("i8")
     fit = role[star] == 0
@@ -293,7 +346,7 @@ def stage_fit(a, out: Path):
         mags[star[sub]], errs[star[sub]], BANDS, REF,
         rec["teff"].to_numpy("f8")[sub], rec["logg"].to_numpy("f8")[sub],
         rec["fe_h"].to_numpy("f8")[sub], e_lab[sub], gidx[sub], groups,
-        ph["sfd_ebv"].to_numpy("f8")[star[sub]], np.ones(len(sub), bool),
+        ph["map_ebv"].to_numpy("f8")[star[sub]], np.ones(len(sub), bool),
         config=cfg, log=log,
     )  # fmt: skip
     np.savez(out / "model.npz", **model.to_dict())
@@ -307,6 +360,10 @@ def stage_fit(a, out: Path):
     for k, v in est.items():
         res[k] = v.astype("f4") if v.dtype.kind == "f" else v
     res["sfd_ebv"] = ph["sfd_ebv"].to_numpy("f4")
+    res["map_ebv"] = ph["map_ebv"].to_numpy("f4")
+    for c in ("csfd_ebv", "csfd_mask"):
+        if c in ph:
+            res[c] = ph[c].to_numpy()
     res["role"] = role.astype("i1")
     res["phot_g_mean_mag"] = ph[f"m_{REF}"].to_numpy("f4")
     tw = np.bincount(star, weights=rec["teff"].to_numpy("f8"), minlength=len(ph))
@@ -319,6 +376,7 @@ def stage_fit(a, out: Path):
     res.to_parquet(out / "ebv_labels.parquet", index=False)
     cr = colour_residuals(res, std_resid, model.colour_names, a.max_map_ebv)
     (out / "colour_residuals.json").write_text(json.dumps(cr, indent=1) + "\n")
+    diag["map"] = map_info
     diag["groups"] = groups
     diag["colours"] = model.colour_names
     diag["n_stars"] = int(len(res))
@@ -348,7 +406,7 @@ def colour_residuals(res: pd.DataFrame, std_resid, names, max_map: float) -> dic
     out = {}
     for name, sel in (
         ("held_out", held),
-        ("held_out_low_dust", held & (res["sfd_ebv"].to_numpy() < max_map)),
+        ("held_out_low_dust", held & (res["map_ebv"].to_numpy() < max_map)),
     ):
         t = {}
         for j, c in enumerate(names):
@@ -411,14 +469,14 @@ def _binned(df, col, edges, fn):
     return out
 
 
-def qa_tables(e: pd.DataFrame, max_map: float = 0.02) -> dict:
+def qa_tables(e: pd.DataFrame, max_map: float = 0.02, mcol: str = "map_ebv") -> dict:
     """Checks that need no other input. Held out = not FIT."""
     q: dict = {}
     ok = np.isfinite(e["ebv"]) & np.isfinite(e["e_ebv"])
     held = e[ok & (e["role"] != 0)]
-    low = held[held["sfd_ebv"] < max_map]
+    low = held[held[mcol] < max_map]
     # At low map E(B-V) the star is behind (nearly) all the dust: E ~ map.
-    pull = lambda d: _pull_stats(((d["ebv"] - d["sfd_ebv"]) / d["e_ebv"]).to_numpy())  # noqa: E731
+    pull = lambda d: _pull_stats(((d["ebv"] - d[mcol]) / d["e_ebv"]).to_numpy())  # noqa: E731
     q["low_dust_pull_vs_map"] = {
         "all": pull(low),
         "by_G": _binned(low, "phot_g_mean_mag", G_EDGES, pull),
@@ -429,11 +487,11 @@ def qa_tables(e: pd.DataFrame, max_map: float = 0.02) -> dict:
         "note": "map error not included: an NMAD a little above 1 is expected",
     }
     q["low_dust_residual"] = {
-        "median": round(float(np.median(low["ebv"] - low["sfd_ebv"])), 4),
-        "nmad": round(_nmad(low["ebv"] - low["sfd_ebv"]), 4),
+        "median": round(float(np.median(low["ebv"] - low[mcol])), 4),
+        "nmad": round(_nmad(low["ebv"] - low[mcol]), 4),
         "median_sigma": round(float(np.median(low["e_ebv"])), 4),
         "median_sigma_bprp": round(float(np.nanmedian(low["e_ebv_bprp"])), 4),
-        "nmad_bprp": round(_nmad(low["ebv_bprp"] - low["sfd_ebv"]), 4),
+        "nmad_bprp": round(_nmad(low["ebv_bprp"] - low[mcol]), 4),
     }
     dof = held["dof"].clip(lower=1)
     from scipy.stats import chi2 as chi2_dist
@@ -448,9 +506,9 @@ def qa_tables(e: pd.DataFrame, max_map: float = 0.02) -> dict:
             for k, d in held.groupby("n_colours") if len(d) >= 100
         },
     }  # fmt: skip
-    ratio = lambda d: round(float(np.median(d["ebv"] / d["sfd_ebv"])), 3)  # noqa: E731
-    q["ratio_to_map"] = _binned(held[held["sfd_ebv"] > 0], "sfd_ebv", MAP_EDGES, ratio)
-    above = held["ebv"] - held["sfd_ebv"] > 3 * held["e_ebv"]
+    ratio = lambda d: round(float(np.median(d["ebv"] / d[mcol])), 3)  # noqa: E731
+    q["ratio_to_map"] = _binned(held[held[mcol] > 0], mcol, MAP_EDGES, ratio)
+    above = held["ebv"] - held[mcol] > 3 * held["e_ebv"]
     q["frac_above_map_3sigma"] = round(float(above.mean()), 4)
     q["sigma_by_G"] = _binned(held, "phot_g_mean_mag", G_EDGES,
                               lambda d: round(float(np.median(d["e_ebv"])), 4))  # fmt: skip
@@ -495,13 +553,16 @@ def qa_compare(e: pd.DataFrame, path) -> dict:
             "nmad_diff": round(_nmad(d), 4),
             "median_sigma_new": round(float(np.median(m["e_ebv"])), 4),
             "median_sigma_old": round(float(np.median(m["e_old"])), 4),
-            "diff_by_map": _binned(m.assign(_d=d), "sfd_ebv", MAP_EDGES,
+            "diff_by_map": _binned(m.assign(_d=d), "map_ebv", MAP_EDGES,
                                    lambda x: round(float(np.median(x["_d"])), 4))}  # fmt: skip
 
 
 def stage_qa(a, out: Path):
     e = pd.read_parquet(out / "ebv_labels.parquet")
     q = {"tables": qa_tables(e, a.max_map_ebv)}
+    if "csfd_ebv" in e:
+        # the same checks against the original SFD, for comparison
+        q["tables_vs_sfd"] = qa_tables(e, a.max_map_ebv, "sfd_ebv")
     cdir = a.conatal_dir
     if a.conatal_tar and not cdir:
         import tarfile
@@ -528,6 +589,7 @@ def report(q: dict, out: Path) -> str:
     t = q["tables"]
     lines = ["# E(B-V) labels v7: QA", "",
              f"Stars {t['n']['stars']}, labelled {t['n']['labelled']}, held out (not FIT) {t['n']['held_out']}.", "",
+             f"Map: {json.loads((out / 'fit_diagnostics.json').read_text()).get('map', {}).get('map', '?') if (out / 'fit_diagnostics.json').exists() else '?'}.", "",
              "## Low-dust held-out stars (map < 0.02): pull (E - map) / sigma", "",
              "| set | n | median | NMAD | \\|pull\\| < 1 |", "|---|--:|--:|--:|--:|"]  # fmt: skip
 
@@ -552,6 +614,14 @@ def report(q: dict, out: Path) -> str:
               "## E / map by map bin (held out)", "", f"```\n{json.dumps(t['ratio_to_map'], indent=1)}\n```",
               f"Fraction above the map by > 3 sigma: {t['frac_above_map_3sigma']}.", "",
               "## Median sigma by G", "", f"```\n{json.dumps(t['sigma_by_G'], indent=1)}\n```"]  # fmt: skip
+    if "tables_vs_sfd" in q:
+        v = q["tables_vs_sfd"]
+        r2 = v["low_dust_residual"]
+        lines += ["", "## The same against the original SFD", "",
+                  f"Low-dust pull (SFD < 0.02): `{json.dumps(v['low_dust_pull_vs_map']['all'])}`; "
+                  f"residual E - SFD median {r2['median']}, NMAD {r2['nmad']}.", "",
+                  f"E / SFD by SFD bin: `{json.dumps(v['ratio_to_map'])}`; above SFD by > 3 sigma: "
+                  f"{v['frac_above_map_3sigma']}."]  # fmt: skip
     if "wide_binaries" in q:
         lines += ["", "## Wide binaries (El-Badry+2021 MSMS, R < 0.1): z = dE / sqrt(s1^2 + s2^2)", "",
                   f"```\n{json.dumps(q['wide_binaries'], indent=1)}\n```"]  # fmt: skip
@@ -595,6 +665,17 @@ def main(argv=None):
         "--max-partitions", type=int, default=0, help="debug: first N partitions"
     )
     p.add_argument("--max-map-ebv", type=float, default=0.02)
+    p.add_argument(
+        "--map",
+        choices=["sfd", "csfd"],
+        default="csfd",
+        help="line-of-sight map for calibration stars and the vector instrument",
+    )
+    p.add_argument(
+        "--csfd-dir",
+        default="/arc/projects/astroai/msa/catalogues/csfd",
+        help="CSFD release (Chiang 2023): csfd_ebv.fits, mask.fits, sfd_ebv.fits",
+    )
     p.add_argument("--degree", type=int, default=4)
     p.add_argument("--max-fit-records", type=int, default=6_000_000)
     p.add_argument("--noise-max-stars", type=int, default=200_000)

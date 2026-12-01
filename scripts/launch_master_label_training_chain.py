@@ -1534,9 +1534,11 @@ STEPS["v11-pilot"] = dict(
 # E(B-V) labels v7 (training/reddening_sed.py, scripts/build_reddening_labels_v7.py):
 # every colour of photometry_v1a (Gaia, SDSS, SkyMapper, PS1, CatWISE; 2MASS masked)
 # against intrinsic colours fitted per survey on low-dust msa-split-v1 FIT stars; a
-# data-driven reddening vector (2SLS with the SFD map as instrument, BP-RP scale of
-# Casagrande et al. 2021); fitted photometric, intrinsic and label noise; per-star GLS
-# E(B-V) with sigma and chi^2. Replaces the BP-RP-only v6 labels. CPU only.
+# data-driven reddening vector (2SLS with the line-of-sight map as instrument, BP-RP
+# scale of Casagrande et al. 2021); fitted photometric, intrinsic and label noise;
+# per-star GLS E(B-V) with sigma and chi^2. Map: CSFD (Chiang 2023, SFD without the
+# extragalactic CIB imprint; Zenodo 8207175, copied to catalogues/csfd). Replaces the
+# BP-RP-only v6 labels. CPU only.
 EBV_V7 = "reddening_labels_20261201_v7"
 STEPS["ebv-labels-v7"] = dict(
     run_id=EBV_V7,
@@ -1549,6 +1551,7 @@ STEPS["ebv-labels-v7"] = dict(
         f" --split-freeze {ROOT}msa_split_v1"
         " --conatal-tar /arc/projects/astroai/msa/analysis/consistency/diag_data_vizier_cfa.tar.gz"
         f" --compare {ROOT}reddening_labels_20261118_v6/v5_reddening.npz"
+        " --map csfd --csfd-dir /arc/projects/astroai/msa/catalogues/csfd"
         ' --workers 16 --out "$experiment_output"'
     ),
     files=[],
