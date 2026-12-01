@@ -1,0 +1,22 @@
+{
+  "run_id": "reddening_labels_20261201_v7",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/reddening_labels_20261201_v7",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/reddening_labels_20261201_v7",
+  "source_commit": "951ba36f412b653e37b7a7e8d98b3f108479feea",
+  "branch": "wip/optimistic-sagan-a49xhn",
+  "command": "python -u scripts/build_reddening_labels_v7.py --records /arc/projects/astroai/msa/runs/master_spectroscopic_labels_20261113_v1/records --phot-root /arc/projects/astroai/msa/runs/msa_tables_v2/photometry_v1a/dataset --split-freeze /arc/projects/astroai/msa/runs/msa_split_v1 --conatal-tar /arc/projects/astroai/msa/analysis/consistency/diag_data_vizier_cfa.tar.gz --compare /arc/projects/astroai/msa/runs/reddening_labels_20261118_v6/v5_reddening.npz --map csfd --csfd-dir /arc/projects/astroai/msa/catalogues/csfd --workers 16 --out \"$experiment_output\"",
+  "utc": "2026-12-01T18:40:35.749080+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "c1eifpau"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 16,
+    "ram": 128
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "5a52862c5f3333a74baa7c4ea4313060ed5c5f0b44a6212f15d786517225b5e6"
+}
