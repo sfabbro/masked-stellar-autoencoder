@@ -287,6 +287,10 @@ def fit_intrinsic_colours(
 
 MAG_KNOTS = np.arange(10.0, 21.01, 1.0)
 MAG_ANCHOR = 16.0
+# A fitted offset larger than this is a failed band (saturation, wrong photometry),
+# not a smooth non-linearity: the colour is masked there instead of corrected (v7.1
+# local test: SDSS u +1.1 mag at u <= 14, PS1 and CatWISE terms <= 0.06 mag).
+MAG_MAX_ABS = 0.1
 
 
 @dataclass
@@ -297,6 +301,7 @@ class MagnitudeTerms:
 
     knots: np.ndarray  # (K,)
     values: np.ndarray  # (J, K)
+    max_abs: float = MAG_MAX_ABS
 
     @classmethod
     def zeros(cls, n_colours: int, knots=MAG_KNOTS) -> MagnitudeTerms:
@@ -309,6 +314,13 @@ class MagnitudeTerms:
         for j in range(m.shape[1]):
             ok = np.isfinite(m[:, j])
             out[ok, j] = np.interp(m[ok, j], self.knots, self.values[j])
+        return out
+
+    def correct(self, colours: np.ndarray, band_mags: np.ndarray) -> np.ndarray:
+        """colours - delta, NaN where |delta| > max_abs (band unusable there)."""
+        d = self(band_mags)
+        out = np.asarray(colours, "f8") - d
+        out[np.abs(d) > self.max_abs] = np.nan
         return out
 
 
@@ -638,7 +650,7 @@ class SedReddeningModel:
         mags = np.asarray(mags, "f8")
         colours, _ = make_colours(mags, errs, self.ref)
         if self.mag_terms is not None:
-            colours = colours - self.mag_terms(mags[:, self.colour_band])
+            colours = self.mag_terms.correct(colours, mags[:, self.colour_band])
         return colours
 
     @property
@@ -713,7 +725,7 @@ def fit_model(
     band_mags = np.asarray(mags, "f8")[:, cb]
     mt = MagnitudeTerms.zeros(len(cb))
     for it in range(cfg.iterations):
-        colours = raw - mt(band_mags)
+        colours = mt.correct(raw, band_mags)
         intr = fit_intrinsic_colours(
             colours[fit], teff[fit], logg[fit], feh[fit], group[fit], groups,
             map_ebv[fit], vec, max_map_ebv=cfg.max_map_ebv, degree=cfg.degree,
@@ -729,7 +741,7 @@ def fit_model(
             xr = np.where(np.isfinite(x[cal_m]), x[cal_m], 1.0)
             res_m = raw[cal_m] - c0[cal_m] - vec(xr) * map_ebv[cal_m, None]
             mt = fit_magnitude_terms(res_m, band_mags[cal_m])
-            colours = raw - mt(band_mags)
+            colours = mt.correct(raw, band_mags)
         lo, hi = cfg.vector_map_range
         red = fit & (used >= 0) & (map_ebv >= lo) & (map_ebv <= hi)
         vec, vinfo = fit_reddening_vector(

@@ -297,7 +297,9 @@ def test_select_records_sentinels_and_same_spectra():
     s11 = r[r["source_id"] == 11]
     assert sorted(s11["survey"]) == ["desi_dr1", "lamost_dr12_lrs"]
     assert s11[s11["survey"] == "desi_dr1"]["snr"].iloc[0] == 151
-    assert set(r[r["source_id"] == 13]["survey"]) == {"desi_dr1_sp"}
+    # desi_dr1_sp is excluded since v7.1: a star with only an SP record is dropped
+    assert 13 not in set(r["source_id"])
+    assert info["surveys"]["desi_dr1_sp"]["excluded"]
 
 
 @pytest.mark.parametrize("nest", [False, True])
@@ -385,3 +387,14 @@ def test_magnitude_terms_absorb_saturation():
     assert tau_on == pytest.approx(TAU_TRUE, rel=0.5), (tau_on, tau_off)
     assert tau_on < 0.7 * tau_off, (tau_on, tau_off)
     assert sig_on <= sig_off, (sig_on, sig_off)
+
+
+def test_magnitude_terms_mask_failed_band():
+    mt = R.MagnitudeTerms(np.array([10.0, 16.0]), np.array([[0.5, 0.0], [0.05, 0.0]]))
+    col = np.zeros((3, 2))
+    mags = np.array([[10.0, 10.0], [15.0, 15.0], [16.0, 16.0]])
+    out = mt.correct(col, mags)
+    assert np.isnan(out[0, 0])  # |delta| 0.5 > 0.1: masked
+    assert out[1, 0] == pytest.approx(-0.5 / 6)  # |delta| 0.083: corrected
+    assert out[2, 0] == 0.0
+    assert out[0, 1] == pytest.approx(-0.05) and np.isfinite(out[1, 1])
