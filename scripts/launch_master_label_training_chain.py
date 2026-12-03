@@ -1531,6 +1531,30 @@ STEPS["v11-pilot"] = dict(
 )
 
 
+# P4 re-pilot on the 40 GB GPU slices (Dec 2026): the 200-partition pilot of v11-pilot
+# with micro-batches sized for 40 GB, gradient checkpointing on (the production setting,
+# ~13k XP rows per micro-batch) then off (~4.1k), 1,000 steps each with a wall limit.
+# Decides the checkpointing setting of configs/pretrain-v11.yaml and gives rows/s for
+# the full-pass plan. Outputs in runs/pretrain_v11_pilot_40gb_20261203/{ckpt,nockpt}.
+STEPS["v11-pilot-40gb"] = dict(
+    run_id="pretrain_v11_pilot_40gb_20261203",
+    gpu=1,
+    ram=64,
+    cpu=8,
+    command=' ; "${pixi_run[@]}" '.join(
+        f'{seg} || echo "v11 40 GB pilot segment {i} exited $?"'
+        for i, seg in enumerate(
+            [
+                f"timeout 50m {_PV11} --config configs/pretrain-v11-pilot-40gb.yaml --max-steps 1000",
+                f"timeout 50m {_PV11} --config configs/pretrain-v11-pilot-40gb-nockpt.yaml --max-steps 1000",
+            ],
+            1,
+        )
+    ),
+    files=[],
+)
+
+
 # E(B-V) labels v7 (training/reddening_sed.py, scripts/build_reddening_labels_v7.py):
 # every colour of photometry_v1a (Gaia, SDSS, SkyMapper, PS1, CatWISE; 2MASS masked)
 # against intrinsic colours fitted per survey on low-dust msa-split-v1 FIT stars; a

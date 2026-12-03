@@ -1,5 +1,6 @@
 """Throughput and memory estimate of a v11 configuration (measured FLOPs and saved
-activations on CPU, projected to an H100 MIG 1g.12gb slice).
+activations on CPU, projected to an H100 MIG slice: by default 3g.40gb, 60 SMs and
+40 GB; the 1g.12gb pilot slice is ``gpu_sms=16, gpu_memory_gb=12``).
 
 FLOPs: ``torch.utils.flop_counter.FlopCounterMode`` over one forward + backward of a
 micro-batch of each row type, with masks drawn by the configured masking (so the token
@@ -9,9 +10,10 @@ for bf16 autocast (parameters, LayerNorm statistics and softmax outputs kept in 
 make this a slight underestimate; a 1.25 safety factor is applied). Parameter memory:
 weights, gradients and two AdamW moments in float32.
 
-Projection: the MIG 1g slice of an H100 has 16 of the 132 SMs, so ~1/8.25 of the
-989 TFLOPS dense bf16 peak (H100 SXM; ~0.84x that for the NVL clocks) and 1/8 of the
-memory bandwidth. Achieved model FLOPs utilisation for d=256 matmuls and short
+Projection: a MIG slice with S of the H100's 132 SMs has ~S/132 of the 989 TFLOPS
+dense bf16 peak (H100 SXM; ~0.84x that for the NVL clocks); the 1g slice has 16 SMs,
+3g 60, 4g 64. The activation budget is 85 % of the slice memory minus parameters and
+optimizer state. Achieved model FLOPs utilisation for d=256 matmuls and short
 attention is assumed 25-45 %. Rows/s = MFU x peak / (train FLOPs per row).
 """
 
@@ -27,7 +29,8 @@ from .masking import BandGroups, sample_masks
 from .train import Pretrainer
 
 H100_SXM_BF16_DENSE = 989.4e12
-MIG_1G_FRACTION = 16 / 132
+H100_SMS = 132
+MIG_1G_FRACTION = 16 / H100_SMS
 REC_ROWS = 1_358_782_328
 REC_XP_ROWS = 164_400_000
 
@@ -68,20 +71,26 @@ def _saved_bytes(fn):
     return out, total[0]
 
 
-def estimate(cfg: PretrainConfig, rows: int = 256, device: str = "cpu") -> dict:
-    """FLOP / memory / throughput estimate. Writes nothing: the Pretrainer gets a
-    throwaway output directory, never ``run.output_dir`` (an /arc path would otherwise
-    be created on the host running the estimate)."""
+def estimate(
+    cfg: PretrainConfig, rows: int = 256, device: str = "cpu", *,
+    gpu_memory_gb: float = 40.0, gpu_sms: int = 60,
+) -> dict:  # fmt: skip
+    """FLOP / memory / throughput estimate for a MIG slice with ``gpu_sms`` SMs and
+    ``gpu_memory_gb`` GB. Writes nothing: the Pretrainer gets a throwaway output
+    directory, never ``run.output_dir`` (an /arc path would otherwise be created on the
+    host running the estimate)."""
     import copy
     import tempfile
 
     with tempfile.TemporaryDirectory(prefix="msa_v11_estimate_") as tmp:
         cfg = copy.deepcopy(cfg)
         cfg.run.output_dir = tmp
-        return _estimate(cfg, rows, device)
+        return _estimate(cfg, rows, device, gpu_memory_gb * 1e9, gpu_sms)
 
 
-def _estimate(cfg: PretrainConfig, rows: int, device: str) -> dict:
+def _estimate(
+    cfg: PretrainConfig, rows: int, device: str, mem_bytes: float, sms: int
+) -> dict:
     tr = Pretrainer(cfg, device=device)
     reg = tr.comp.registry
     groups = BandGroups(reg, tr.device)
@@ -96,7 +105,7 @@ def _estimate(cfg: PretrainConfig, rows: int, device: str) -> dict:
         "param_optimizer_bytes": 16 * (p_model + p_loss),
         "rows": {},
     }
-    peak = H100_SXM_BF16_DENSE * MIG_1G_FRACTION
+    peak = H100_SXM_BF16_DENSE * sms / H100_SMS
     for kind in ("X", "P", "Pm", "Xm"):
         v, e = _synthetic_rows(reg, rows, kind, gen)
         v, e = v.to(tr.device), e.to(tr.device)
@@ -137,7 +146,7 @@ def _estimate(cfg: PretrainConfig, rows: int, device: str) -> dict:
         for mfu in (0.25, 0.45):
             row[f"rows_per_s_mfu{int(mfu * 100)}"] = mfu * peak / flops
         bf16 = 1.25 * 0.5
-        budget = 12e9 * 0.85 - out["param_optimizer_bytes"]
+        budget = mem_bytes * 0.85 - out["param_optimizer_bytes"]
         row["max_rows_per_microbatch_bf16"] = int(
             budget / (bf16 * res[False][1] / rows)
         )
@@ -161,11 +170,13 @@ def _estimate(cfg: PretrainConfig, rows: int, device: str) -> dict:
         }
     out["rec_mix"] = {"xp_fraction": fx, **mix}
     out["assumptions"] = {
-        "peak_bf16_tflops_mig_1g": peak / 1e12,
+        "gpu_sms": sms,
+        "gpu_memory_gb": mem_bytes / 1e9,
+        "peak_bf16_tflops": peak / 1e12,
         "mfu_range": [0.25, 0.45],
         "bf16_activation_factor": 0.5,
         "safety": 1.25,
-        "memory_budget_bytes": 12e9 * 0.85,
+        "memory_budget_bytes": mem_bytes * 0.85,
         "steps_per_pass_at_batch": math.ceil(REC_ROWS / cfg.train.batch_rows),
     }
     return out

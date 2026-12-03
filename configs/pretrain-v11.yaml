@@ -2,6 +2,10 @@
 # Schema and every key: src/masked_stellar_autoencoder/v11/config.py (unknown keys fail).
 # Doc: docs/programme/encoder-v11.md. Not launched yet (P4 prototype; GPU pilot measured
 # in encoder-v11.md section 9: 5.3k rows/s on one MIG 1g.12gb slice, ~71 h per pass).
+# Sized for the 40 GB CANFAR GPU slices (Dec 2026; H100 MIG 3g.40gb assumed): --estimate
+# --gpu-memory-gb 40 gives, with gradient checkpointing, at most 26.4k XP rows and 69k
+# photometry-only rows per micro-batch (7.1k / 8.5k without it). The 40 GB re-pilot
+# (configs/pretrain-v11-pilot-40gb{,-nockpt}.yaml) decides checkpointing on or off.
 #
 # Trees: the Gaia DR3 HATS anchor, the XP continuous tree and the Gaia-keyed survey
 # photometry in the Gaia layout built by scripts/build_photometry_v1a.py (complete
@@ -34,8 +38,8 @@ data:
   interleave_partitions: 4
   read_batch_rows: 16384
   shuffle_buffer_rows: 65536
-  tokens_per_microbatch: 524288   # ~3.3k XP rows (bucket 160) per micro-batch
-  max_rows_per_microbatch: 8192   # photometry-only rows: memory is per row (latent stack)
+  tokens_per_microbatch: 2097152  # ~13k XP rows (bucket 160): half the 40 GB checkpointed limit
+  max_rows_per_microbatch: 32768  # = batch_rows: a photometry-only step is one micro-batch
   bucket_edges: [16, 32, 64, 128, 160, 224]
   scalers:
     fit_rows: 1000000

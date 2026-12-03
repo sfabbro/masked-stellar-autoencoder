@@ -43,6 +43,20 @@ def main(argv=None) -> int:
         help="override run.device for --describe/--estimate only",
     )
     p.add_argument(
+        "--gpu-memory-gb",
+        type=float,
+        default=40.0,
+        help="--estimate: memory of the target GPU slice (40 = H100 MIG 3g.40gb; the "
+        "Nov 2026 pilot ran on 1g.12gb)",
+    )
+    p.add_argument(
+        "--gpu-sms",
+        type=int,
+        default=60,
+        help="--estimate: streaming multiprocessors of the target slice (3g 60, 1g 16, "
+        "full H100 132)",
+    )
+    p.add_argument(
         "--max-steps",
         type=int,
         default=None,
@@ -58,7 +72,11 @@ def main(argv=None) -> int:
     if args.estimate:
         from masked_stellar_autoencoder.v11.estimate import estimate
 
-        print(json.dumps(estimate(cfg, device=args.device or "cpu"), indent=1))
+        est = estimate(
+            cfg, device=args.device or "cpu", gpu_memory_gb=args.gpu_memory_gb,
+            gpu_sms=args.gpu_sms,
+        )  # fmt: skip
+        print(json.dumps(est, indent=1))
         return 0
     from masked_stellar_autoencoder.v11.model import parameter_count
     from masked_stellar_autoencoder.v11.schema import describe
