@@ -282,6 +282,81 @@ def fit_intrinsic_colours(
 
 
 # ---------------------------------------------------------------------------
+# Magnitude terms (photometric non-linearity, saturation onset)
+# ---------------------------------------------------------------------------
+
+MAG_KNOTS = np.arange(10.0, 21.01, 1.0)
+MAG_ANCHOR = 16.0
+
+
+@dataclass
+class MagnitudeTerms:
+    """delta_j(m): piecewise-linear offset of colour j in its own band magnitude m,
+    zero at ``MAG_ANCHOR`` and constant beyond the end knots. Observed colours are
+    corrected as c_j - delta_j(m_j) before every other step."""
+
+    knots: np.ndarray  # (K,)
+    values: np.ndarray  # (J, K)
+
+    @classmethod
+    def zeros(cls, n_colours: int, knots=MAG_KNOTS) -> MagnitudeTerms:
+        k = np.asarray(knots, "f8")
+        return cls(k, np.zeros((n_colours, len(k))))
+
+    def __call__(self, band_mags: np.ndarray) -> np.ndarray:
+        m = np.asarray(band_mags, "f8")
+        out = np.zeros(m.shape)
+        for j in range(m.shape[1]):
+            ok = np.isfinite(m[:, j])
+            out[ok, j] = np.interp(m[ok, j], self.knots, self.values[j])
+        return out
+
+
+def _hats(m: np.ndarray, knots: np.ndarray) -> np.ndarray:
+    """(N, K) piecewise-linear basis (clamped beyond the end knots)."""
+    m = np.clip(m, knots[0], knots[-1])
+    eye = np.eye(len(knots))
+    return np.stack([np.interp(m, knots, eye[i]) for i in range(len(knots))], axis=1)
+
+
+def fit_magnitude_terms(
+    resid: np.ndarray, band_mags: np.ndarray, knots=MAG_KNOTS, *,
+    anchor: float = MAG_ANCHOR, clip: float = 4.0, iterations: int = 5,
+    min_weight: float = 200.0,
+) -> MagnitudeTerms:  # fmt: skip
+    """Robust least squares of calibration residuals on the hat basis, per colour.
+    Knots with total basis weight < ``min_weight`` stars are not fitted (their value
+    is interpolated from the fitted ones, constant beyond them); the curve is then
+    shifted to zero at ``anchor`` (a constant is the intrinsic-colour zero point's)."""
+    knots = np.asarray(knots, "f8")
+    resid = np.asarray(resid, "f8")
+    band_mags = np.asarray(band_mags, "f8")
+    vals = np.zeros((resid.shape[1], len(knots)))
+    for j in range(resid.shape[1]):
+        ok = np.isfinite(resid[:, j]) & np.isfinite(band_mags[:, j])
+        if ok.sum() < min_weight:
+            continue
+        H = _hats(band_mags[ok, j], knots)
+        live = H.sum(0) >= min_weight
+        if live.sum() < 2:
+            continue
+        Hl, y = H[:, live], resid[ok, j]
+        keep = np.ones(len(y), bool)
+        beta = np.zeros(live.sum())
+        for _ in range(iterations):
+            beta, *_ = np.linalg.lstsq(Hl[keep], y[keep], rcond=None)
+            r = y - Hl @ beta
+            sc = 1.4826 * np.median(np.abs(r[keep] - np.median(r[keep])))
+            new = np.abs(r) < clip * max(sc, 1e-4)
+            if (new == keep).all():
+                break
+            keep = new
+        v = np.interp(knots, knots[live], beta)
+        vals[j] = v - np.interp(anchor, knots, v)
+    return MagnitudeTerms(knots, vals)
+
+
+# ---------------------------------------------------------------------------
 # Noise model
 # ---------------------------------------------------------------------------
 
@@ -426,7 +501,7 @@ def fit_noise_model(
     out = NoiseModel(
         p["log_kappa"].exp().detach().numpy(), p["log_tau"].exp().detach().numpy(),
         p["log_lam"].exp().detach().numpy(), p["log_sig"].exp().detach().numpy(),
-        nm.ref, nm.colour_band, nm.edges, float(p["log_floor"].exp()),
+        nm.ref, nm.colour_band, nm.edges, float(p["log_floor"].detach().exp()),
     )  # fmt: skip
     # Teff bins without calibration stars keep their initial tau; report them.
     filled = np.zeros_like(nm.tau, bool)
@@ -538,7 +613,8 @@ class SedReddeningConfig:
     degree: int = 4
     min_group_stars: int = 2000
     min_per_cell: int = 20
-    iterations: int = 2  # intrinsic <-> vector alternations
+    iterations: int = 3  # intrinsic <-> magnitude terms <-> vector alternations
+    magnitude_terms: bool = True
     noise_max_stars: int = 200_000
     reject_p: float = 1e-3
     min_colours: int = 2
@@ -555,6 +631,15 @@ class SedReddeningModel:
     vector: ReddeningVector
     noise: NoiseModel
     config: SedReddeningConfig
+    mag_terms: MagnitudeTerms | None = None
+
+    def corrected_colours(self, mags, errs) -> np.ndarray:
+        """Colours of ``mags`` minus the magnitude terms."""
+        mags = np.asarray(mags, "f8")
+        colours, _ = make_colours(mags, errs, self.ref)
+        if self.mag_terms is not None:
+            colours = colours - self.mag_terms(mags[:, self.colour_band])
+        return colours
 
     @property
     def colour_names(self) -> list[str]:
@@ -569,6 +654,8 @@ class SedReddeningModel:
             "n_cal": i.n_cal, "rho_a": v.a, "rho_b": v.b, "i_bp": v.i_bp, "i_rp": v.i_rp,
             "kappa": n.kappa, "tau": n.tau, "lam": n.lam, "sig": n.sig, "tau_edges": n.edges,
             "ref_floor": n.ref_floor,
+            **({"mag_knots": self.mag_terms.knots, "mag_values": self.mag_terms.values}
+               if self.mag_terms is not None else {}),
         }  # fmt: skip
 
     @classmethod
@@ -584,8 +671,10 @@ class SedReddeningModel:
         vec = ReddeningVector(d["rho_a"], d["rho_b"], int(d["i_bp"]), int(d["i_rp"]))
         nm = NoiseModel(d["kappa"], d["tau"], d["lam"], d["sig"], ref, cb, d["tau_edges"],
                         float(d["ref_floor"]))  # fmt: skip
+        mt = (MagnitudeTerms(np.asarray(d["mag_knots"]), np.asarray(d["mag_values"]))
+              if "mag_knots" in d else None)  # fmt: skip
         return cls([str(b) for b in d["bands"]], ref, cb, intr, vec, nm,
-                   config or SedReddeningConfig())  # fmt: skip
+                   config or SedReddeningConfig(), mt)  # fmt: skip
 
 
 def make_colours(mags: np.ndarray, errs: np.ndarray, ref: int):
@@ -620,7 +709,11 @@ def fit_model(
     vec = ReddeningVector.initial(len(cb), i_bp, i_rp)
     diag: dict = {"iterations": []}
     intr = None
+    raw = colours
+    band_mags = np.asarray(mags, "f8")[:, cb]
+    mt = MagnitudeTerms.zeros(len(cb))
     for it in range(cfg.iterations):
+        colours = raw - mt(band_mags)
         intr = fit_intrinsic_colours(
             colours[fit], teff[fit], logg[fit], feh[fit], group[fit], groups,
             map_ebv[fit], vec, max_map_ebv=cfg.max_map_ebv, degree=cfg.degree,
@@ -629,13 +722,22 @@ def fit_model(
         used, _ = intr.resolve_group(teff, logg, feh, group)
         c0 = intr.predict(teff, logg, feh, used)
         x = c0[:, i_bp] - c0[:, i_rp]
+        if cfg.magnitude_terms:
+            # backfitting: delta from the raw-colour residuals of calibration stars
+            cal_m = fit & (used >= 0) & np.isfinite(map_ebv) & (map_ebv >= 0)
+            cal_m &= map_ebv < cfg.max_map_ebv
+            xr = np.where(np.isfinite(x[cal_m]), x[cal_m], 1.0)
+            res_m = raw[cal_m] - c0[cal_m] - vec(xr) * map_ebv[cal_m, None]
+            mt = fit_magnitude_terms(res_m, band_mags[cal_m])
+            colours = raw - mt(band_mags)
         lo, hi = cfg.vector_map_range
         red = fit & (used >= 0) & (map_ebv >= lo) & (map_ebv <= hi)
         vec, vinfo = fit_reddening_vector(
             colours[red] - c0[red], x[red], map_ebv[red], i_bp, i_rp
         )
         diag["iterations"].append({"n_reddened": int(red.sum()), "rho_a": vec.a.tolist(),
-                                   "rho_b": vec.b.tolist()})  # fmt: skip
+                                   "rho_b": vec.b.tolist(),
+                                   "mag_terms": np.round(mt.values, 4).tolist()})  # fmt: skip
         log(
             f"iteration {it}: {int(red.sum())} reddened stars; rho_a {np.round(vec.a, 3).tolist()}"
         )
@@ -666,7 +768,8 @@ def fit_model(
     log(
         f"noise fit: {ninfo['n_stars']} stars, nll {ninfo['nll_start']:.3f} -> {ninfo['nll_end']:.3f}"
     )
-    return SedReddeningModel(list(bands), ref_i, cb, intr, vec, nm, cfg), diag
+    diag["mag_knots"] = mt.knots.tolist()
+    return SedReddeningModel(list(bands), ref_i, cb, intr, vec, nm, cfg, mt), diag
 
 
 def estimate(
@@ -715,7 +818,7 @@ def estimate(
         k = vec(np.where(np.isfinite(x), x, 1.0))
         k[~np.isfinite(x)] = np.nan
         e_s = np.asarray(errs[s0:s1], "f8")
-        colours, _ = make_colours(np.asarray(mags[s0:s1], "f8"), e_s, model.ref)
+        colours = model.corrected_colours(mags[s0:s1], e_s)
         r = colours - c0s
         Cp = _covariance_np(
             nm, e_s, np.nan_to_num(teff_s, nan=5000.0),

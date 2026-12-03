@@ -57,10 +57,13 @@ PRIORITY = [
     "lamost_dr12_mrs", "lamost_dr12_mrs_cnn", "desi_dr1", "desi_dr1_sp",
 ]  # fmt: skip
 # Excluded in v10 (their [Fe/H] floors and scale problems); kept out here too.
+# desi_dr1_sp (FERRE on the DESI spectra) is dropped since v7.1: its stars without an
+# RVSpecFit record had fitted label noise of 1,240 K / 2.8 dex and pull NMAD 4.8 (v7).
 EXCLUDE = [
     "sdss_dr19_astra_thepayne",
     "sdss_dr19_astra_apogeenet",
     "sdss_dr19_astra_astronn",
+    "desi_dr1_sp",
 ]
 RECORD_CUTS = {"sdss_dr20_astra_slam": {"teff": (None, 3800.0)}}
 # Known placeholder ids: 0 (no match, most surveys) and 999999 (DESI DR1 and its SP
@@ -402,9 +405,17 @@ def stage_fit(a, out: Path):
     res["survey_first"] = ""
     res.loc[first["star"].to_numpy(), "survey_first"] = first["survey"].to_numpy()
     res.to_parquet(out / "ebv_labels.parquet", index=False)
-    cr = colour_residuals(res, std_resid, model.colour_names, a.max_map_ebv)
+    cr = colour_residuals(
+        res, std_resid, model.colour_names, a.max_map_ebv, mags[:, model.colour_band]
+    )
     (out / "colour_residuals.json").write_text(json.dumps(cr, indent=1) + "\n")
     diag["map"] = map_info
+    if model.mag_terms is not None:
+        diag["magnitude_terms"] = {
+            "knots": model.mag_terms.knots.tolist(),
+            **{c: np.round(model.mag_terms.values[j], 4).tolist()
+               for j, c in enumerate(model.colour_names)},
+        }  # fmt: skip
     diag["groups"] = groups
     diag["colours"] = model.colour_names
     diag["n_stars"] = int(len(res))
@@ -424,7 +435,12 @@ def stage_fit(a, out: Path):
     log(f"fit: {diag['n_labelled']} of {diag['n_stars']} stars labelled")
 
 
-def colour_residuals(res: pd.DataFrame, std_resid, names, max_map: float) -> dict:
+MAG_EDGES = (-np.inf, 12, 13, 14, 15, 16, 17, 18, 19, 20, np.inf)
+
+
+def colour_residuals(
+    res: pd.DataFrame, std_resid, names, max_map: float, band_mags=None
+) -> dict:
     """Median and NMAD of each colour's standardised residual (r - k E)/sqrt(C_jj)
     on held-out stars, overall and by G: a band with a bias or under-quoted
     errors in some magnitude range stands out (calibrated: median 0, NMAD <= 1,
@@ -457,6 +473,18 @@ def colour_residuals(res: pd.DataFrame, std_resid, names, max_map: float) -> dic
                         int(m.sum()),
                     ]
             row["by_G"] = by
+            if band_mags is not None:
+                bm = np.asarray(band_mags[sel, j], "f8")
+                by_m = {}
+                for lo, hi in zip(MAG_EDGES[:-1], MAG_EDGES[1:], strict=True):
+                    m = ok & (bm >= lo) & (bm < hi)
+                    if m.sum() >= 30:
+                        by_m[f"{lo:g}-{hi:g}"] = [
+                            round(float(np.median(x[m])), 2),
+                            round(_nmad(x[m]), 2),
+                            int(m.sum()),
+                        ]
+                row["by_band_mag"] = by_m
             t[c] = row
         out[name] = t
     return out
@@ -545,8 +573,16 @@ def qa_tables(e: pd.DataFrame, max_map: float = 0.02, mcol: str = "map_ebv") -> 
     return q
 
 
-def qa_pairs(e: pd.DataFrame, pair1, pair2, pair_r=None, r_max=0.1) -> dict:
-    """Wide binaries share E(B-V): z = dE / sqrt(s1^2 + s2^2) should be N(0, 1)."""
+SEP_EDGES = (0.0, 2.0, 4.0, 8.0, 16.0, 32.0, np.inf)  # arcsec
+DG_EDGES = (0.0, 1.0, 2.0, 3.0, 5.0, np.inf)
+
+
+def qa_pairs(
+    e: pd.DataFrame, pair1, pair2, pair_r=None, r_max=0.1, sep_arcsec=None, dg=None
+) -> dict:
+    """Wide binaries share E(B-V): z = dE / sqrt(s1^2 + s2^2) should be N(0, 1).
+    Also by angular separation (blending in ground-based and WISE photometry grows
+    as pairs get closer) and by the magnitude difference of the two stars."""
     idx = pd.Series(np.arange(len(e)), index=e["source_id"].to_numpy())
     keep = (
         np.ones(len(pair1), bool)
@@ -557,15 +593,31 @@ def qa_pairs(e: pd.DataFrame, pair1, pair2, pair_r=None, r_max=0.1) -> dict:
     i2 = idx.reindex(pair2[keep]).to_numpy()
     both = np.isfinite(i1) & np.isfinite(i2)
     i1, i2 = i1[both].astype(int), i2[both].astype(int)
+    sep = None if sep_arcsec is None else np.asarray(sep_arcsec, "f8")[keep][both]
+    dgv = None if dg is None else np.abs(np.asarray(dg, "f8"))[keep][both]
     E, s = e["ebv"].to_numpy("f8"), e["e_ebv"].to_numpy("f8")
     d = E[i1] - E[i2]
     z = d / np.hypot(s[i1], s[i2])
     good = np.isfinite(z)
     out = {"pairs": int(good.sum()), "median_dE": round(float(np.median(d[good])), 4) if good.any() else None,
            "z": _pull_stats(z)}  # fmt: skip
+    zb = None
     if "ebv_bprp" in e:
         Eb, sb = e["ebv_bprp"].to_numpy("f8"), e["e_ebv_bprp"].to_numpy("f8")
-        out["z_bprp_only"] = _pull_stats((Eb[i1] - Eb[i2]) / np.hypot(sb[i1], sb[i2]))
+        zb = (Eb[i1] - Eb[i2]) / np.hypot(sb[i1], sb[i2])
+        out["z_bprp_only"] = _pull_stats(zb)
+    for key, v, edges in (("by_sep_arcsec", sep, SEP_EDGES), ("by_dG", dgv, DG_EDGES)):
+        if v is None:
+            continue
+        tab = {}
+        for lo, hi in zip(edges[:-1], edges[1:], strict=True):
+            m = (v >= lo) & (v < hi)
+            if m.sum() >= 30:
+                row = {"z": _pull_stats(z[m])}
+                if zb is not None:
+                    row["z_bprp_only"] = _pull_stats(zb[m])
+                tab[f"{lo:g}-{hi:g}"] = row
+        out[key] = tab
     return out
 
 
@@ -602,10 +654,23 @@ def stage_qa(a, out: Path):
         hits = sorted(dest.rglob("elbadry.tsv"))
         cdir = str(hits[0].parent) if hits else None
     if cdir:
-        from masked_stellar_autoencoder.qa.conatal import targets_from_vizier
+        from masked_stellar_autoencoder.qa.conatal import (
+            read_vizier_tsv,
+            targets_from_vizier,
+        )
 
         t = targets_from_vizier(cdir)
-        q["wide_binaries"] = qa_pairs(e, t["pair1"], t["pair2"], t["pair_r"])
+        # the same rows targets_from_vizier keeps, for separation and dG
+        b = read_vizier_tsv(f"{cdir}/elbadry.tsv")
+        b = b[
+            (b.Source1 != "") & ~b.Source1.str.startswith("-") & (b.BinType == "MSMS")
+        ]
+        num = lambda c: pd.to_numeric(b.get(c), errors="coerce").to_numpy("f8")  # noqa: E731
+        sep = num("sepAU") * num("Plx1") / 1000.0  # arcsec
+        dg = num("Gmag2") - num("Gmag1")
+        q["wide_binaries"] = qa_pairs(
+            e, t["pair1"], t["pair2"], t["pair_r"], sep_arcsec=sep, dg=dg
+        )
     if a.compare:
         q["compare_v6"] = qa_compare(e, a.compare)
     (out / "qa.json").write_text(json.dumps(q, indent=1) + "\n")

@@ -1584,6 +1584,15 @@ STEPS["ebv-labels-v7"] = dict(
 )
 
 
+# E(B-V) labels v7.1: v7 plus fitted magnitude terms per colour (saturation onset and
+# non-linearity; v7 showed PS1 i/z/y +0.4 sigma at G 13.5-15, SDSS u/z saturated at
+# G < 13.5), desi_dr1_sp dropped, wide-binary pulls by separation and dG (v7 pair
+# pulls had NMAD 1.58 against 0.98 for BP-RP alone: blending suspected). Same data,
+# resources and command as ebv-labels-v7; its own run directory.
+EBV_V71 = "reddening_labels_20261203_v7p1"
+STEPS["ebv-labels-v7p1"] = dict(STEPS["ebv-labels-v7"], run_id=EBV_V71)
+
+
 # Read-only audit of every HATS catalogue under /arc/projects/hats, the community tree
 # Pensus maintains (docs/hats-survey-audit-20261124.md): directory listings, small
 # metadata files, every partition footer, a stratified sample of partitions (with a

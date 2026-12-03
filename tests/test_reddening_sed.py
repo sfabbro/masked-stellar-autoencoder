@@ -45,7 +45,7 @@ def intrinsic(teff, logg, feh):
     return out
 
 
-def sky(n=40_000, seed=1, missing=0.05):
+def sky(n=40_000, seed=1, missing=0.05, nonlin=None):
     rng = np.random.default_rng(seed)
     teff = rng.uniform(4000, 7000, n)
     logg = np.where(teff < 5200, rng.choice([2.5, 4.6], n), 4.3) + rng.normal(
@@ -75,6 +75,8 @@ def sky(n=40_000, seed=1, missing=0.05):
             + rng.normal(0, true_e)
             + rng.normal(0, TAU_TRUE, n)
         )
+        if nonlin is not None and b in nonlin:
+            mags[:, bi] += nonlin[b](mags[:, bi])
         errs[:, bi] = e
         gone = rng.random(n) < (missing if b.startswith("b_") else 0.0)
         mags[gone, bi] = np.nan
@@ -343,3 +345,43 @@ def test_select_records_quoted_error_rules():
     assert r[r["source_id"] == 23]["e_teff"].iloc[0] == 80.0
     s = info["surveys"]["lamost_dr12_mrs"]
     assert s["dropped_error_over_cap"] == 1 and s["errors_set_unknown"] == 2
+
+
+def _saturation(m):
+    """+0.06 mag at m <= 11, fading to 0 at m = 13 (saturation onset)."""
+    return 0.06 * np.clip((13.0 - m) / 2.0, 0.0, 1.0)
+
+
+def test_magnitude_terms_absorb_saturation():
+    d = sky(nonlin={"b_i": _saturation}, seed=4)
+    n = len(d["sfd"])
+    fit = np.random.default_rng(6).random(n) < 0.8
+    bright = ~fit & (d["mags"][:, BANDS.index("b_i")] < 12.0)
+    out = {}
+    for on in (True, False):
+        cfg = R.SedReddeningConfig(
+            degree=3, noise_max_stars=20_000, min_group_stars=1000, magnitude_terms=on
+        )
+        model, _ = R.fit_model(
+            d["mags"], d["errs"], BANDS, "gaia_g", d["teff"], d["logg"], d["feh"],
+            d["e_lab"], d["group"], GROUPS, d["sfd"], fit, config=cfg, log=lambda *_: None,
+        )  # fmt: skip
+        est = R.estimate(model, d["mags"], d["errs"], d["teff"], d["logg"], d["feh"],
+                         d["e_lab"], d["group"], np.arange(n), n)  # fmt: skip
+        ok = bright & np.isfinite(est["ebv"])
+        res = est["ebv"][ok] - d["ebv"][ok]
+        jb = model.colour_names.index("b_i-gaia_g")
+        tau = float(model.noise.tau[jb, model.noise.teff_bin(5500.0)])
+        out[on] = (model, np.median(res), tau, np.median(est["e_ebv"][ok]))
+    model, bias_on, tau_on, sig_on = out[True]
+    _, bias_off, tau_off, sig_off = out[False]
+    j = model.colour_names.index("b_i-gaia_g")
+    mt = model.mag_terms
+    assert np.interp(11.0, mt.knots, mt.values[j]) == pytest.approx(0.06, abs=0.015)
+    assert abs(np.interp(15.0, mt.knots, mt.values[j])) < 0.01
+    assert abs(bias_on) < 0.004
+    # without the term the offset is absorbed as extra intrinsic scatter of b_i,
+    # which widens every star's E(B-V) error
+    assert tau_on == pytest.approx(TAU_TRUE, rel=0.5), (tau_on, tau_off)
+    assert tau_on < 0.7 * tau_off, (tau_on, tau_off)
+    assert sig_on <= sig_off, (sig_on, sig_off)
