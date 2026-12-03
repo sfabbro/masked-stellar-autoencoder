@@ -18,5 +18,12 @@
   },
   "image": "images.canfar.net/astroai/base:latest",
   "source_sha256": {},
-  "payload_sha256": "3d8c5d4aa824af232fc3ddf2a61ccc0270a63edf44d9fad03e813de65e24b054"
+  "payload_sha256": "3d8c5d4aa824af232fc3ddf2a61ccc0270a63edf44d9fad03e813de65e24b054",
+  "reconciled": {
+    "status": "failed_never_started",
+    "session": "t53fqz5m",
+    "checked_utc": "2026-12-03T12:31Z",
+    "reason": "Pending from 22:37 UTC 1 Dec until marked Failed by CANFAR between 11:29 and 12:30 UTC 3 Dec; no session log, no scheduling events, no new files in the run directory (the run's files and session.log are attempt 1's, 1 Dec 18:43-19:20). Cluster RAM was 12.4-15.0 of 15.0 TB requested throughout; other sessions on the account were also held Pending.",
+    "relaunch": "awaiting user"
+  }
 }
