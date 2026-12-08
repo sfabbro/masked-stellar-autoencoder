@@ -6,6 +6,10 @@ Stages (``--stages``, default all, in order):
 records     master label records -> one record per (star, survey), one survey per
             dependency group (same spectra), quality and sentinel cuts
             -> ``records_selected.parquet``
+dr4         Gaia DR4 (v7.2): DR3 keys of labelled stars through dr3_neighbourhood
+            (probable_match; split -> closest child, merges dropped), DR4 G/BP/RP and
+            neighbour (blending) features from all DR4 sources within 16"
+            -> ``dr4_labelled.parquet``, ``dr4_info.json``
 photometry  photometry_v1a partitions -> rows of labelled stars, contract quality
             rules applied (``v11/contract.yaml``, ``gaia_keyed_v1a``)
             -> ``photometry_labelled.parquet``
@@ -38,7 +42,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from masked_stellar_autoencoder.training import reddening_sed as R  # noqa: E402
 
-STAGES = ("records", "photometry", "fit", "qa")
+STAGES = ("records", "dr4", "photometry", "fit", "qa")
 REF = "gaia_g"
 BANDS = [
     "gaia_g", "gaia_bp", "gaia_rp",
@@ -193,7 +197,113 @@ def stage_records(a, out: Path):
     r, info = select_records(frames())
     r.to_parquet(out / "records_selected.parquet", index=False)
     (out / "records_info.json").write_text(json.dumps(info, indent=1) + "\n")
+    np.save(out / "label_ids.npy", np.unique(r["source_id"].to_numpy("i8")))
     log(f"records: {info['records']} records of {info['stars']} stars")
+
+
+# ---------------------------------------------------------------------------
+# Gaia DR4
+# ---------------------------------------------------------------------------
+
+DR4_COLS = [
+    "source_id", "ra", "dec", "_healpix_29",
+    "phot_g_mean_mag", "phot_g_mean_flux_over_error",
+    "phot_bp_mean_mag", "phot_bp_mean_flux_over_error",
+    "phot_rp_mean_mag", "phot_rp_mean_flux_over_error",
+    "blended", "ipd_frac_multi_peak", "phot_proc_flag",
+]  # fmt: skip
+NBHD_COLS = ["source_id", "dr3_source_id", "angular_distance", "probable_match"]
+GAIA_DR4_BANDS = {"gaia_g": "g", "gaia_bp": "bp", "gaia_rp": "rp"}
+
+
+def _dr4_partition(args):
+    order, npix, dr4_root, nbhd_root, nbhd_parts, ids_path, out_dir = args
+    import pyarrow.parquet as pq
+
+    from masked_stellar_autoencoder.data import gaia_dr4 as G4
+
+    ids = np.load(ids_path)
+    lo, hi = G4.hpx_range(order, npix)
+    filt = [("_healpix_29", ">=", lo), ("_healpix_29", "<", hi)]
+    tabs = []
+    for k2, p2 in G4.overlapping(nbhd_parts, order, npix):
+        f = G4.partition_path(nbhd_root, k2, p2)
+        tabs.append(pq.read_table(f, columns=NBHD_COLS, filters=filt).to_pandas())
+    if not tabs:
+        return (order, npix), 0
+    nb = pd.concat(tabs, ignore_index=True)
+    nb = nb[nb["probable_match"].fillna(False).astype(bool)]
+    d3 = nb["dr3_source_id"].to_numpy("i8")
+    pos = np.minimum(np.searchsorted(ids, d3), len(ids) - 1)
+    labelled = ids[pos] == d3
+    # every probable DR3 match of a DR4 source that has a labelled one (merges)
+    cand = np.unique(nb["source_id"].to_numpy("i8")[labelled])
+    if not len(cand):
+        return (order, npix), 0
+    nb = nb[np.isin(nb["source_id"].to_numpy("i8"), cand)]
+    t = pq.read_table(
+        G4.partition_path(dr4_root, order, npix), columns=DR4_COLS
+    ).to_pandas()
+    sid = t["source_id"].to_numpy("i8")
+    q = np.flatnonzero(np.isin(sid, cand))
+    feats = G4.neighbour_features(
+        t["ra"].to_numpy(), t["dec"].to_numpy(), t["phot_g_mean_mag"].to_numpy(), q
+    )
+    df = t.iloc[q].reset_index(drop=True)
+    for k, v in feats.items():
+        df[k] = v
+    df["near_edge"] = G4.near_partition_edge(
+        df["ra"].to_numpy(), df["dec"].to_numpy(), order, npix
+    )
+    df.to_parquet(Path(out_dir) / f"dr4_{order}_{npix}.parquet", index=False)
+    nb.to_parquet(Path(out_dir) / f"nbhd_{order}_{npix}.parquet", index=False)
+    return (order, npix), len(df)
+
+
+def stage_dr4(a, out: Path):
+    from masked_stellar_autoencoder.data import gaia_dr4 as G4
+
+    ids_path = out / "label_ids.npy"
+    if not ids_path.exists():
+        r = pd.read_parquet(out / "records_selected.parquet", columns=["source_id"])
+        np.save(ids_path, np.unique(r["source_id"].to_numpy("i8")))
+    parts = G4.read_partition_info(a.dr4_root)
+    nbhd_parts = G4.read_partition_info(a.dr4_nbhd)
+    if a.max_partitions:
+        parts = parts[: a.max_partitions]
+    work = out / "dr4_parts"
+    work.mkdir(exist_ok=True)
+    log(f"dr4: {len(parts)} DR4 partitions, {len(nbhd_parts)} neighbourhood partitions")
+    jobs = [
+        (k, p, a.dr4_root, a.dr4_nbhd, nbhd_parts, str(ids_path), str(work))
+        for k, p in parts
+    ]
+    n = 0
+    with ProcessPoolExecutor(a.workers) as ex:
+        for i, (_p, k) in enumerate(ex.map(_dr4_partition, jobs)):
+            n += k
+            if i % 100 == 0:
+                log(f"  {i + 1}/{len(jobs)} partitions, {n} candidate DR4 sources")
+    d4 = pd.concat(
+        [pd.read_parquet(f) for f in sorted(work.glob("dr4_*.parquet"))],
+        ignore_index=True,
+    )
+    nb = pd.concat(
+        [pd.read_parquet(f) for f in sorted(work.glob("nbhd_*.parquet"))],
+        ignore_index=True,
+    )
+    ids = np.load(ids_path)
+    keys, info = G4.resolve_dr3_keys(nb)
+    keys = keys[np.isin(keys["dr3_source_id"].to_numpy("i8"), ids)]
+    d4 = keys.merge(d4.drop_duplicates("source_id"), on="source_id", how="inner")
+    d4.to_parquet(out / "dr4_labelled.parquet", index=False)
+    info.update({
+        "labelled_dr3_ids": int(len(ids)), "keyed": int(len(d4)),
+        "near_edge": int(d4["near_edge"].sum()), "capped_neighbours": int(d4["n_capped"].sum()),
+        "with_neighbour_8arcsec": int((d4["n_nb8"] > 0).sum()),
+    })  # fmt: skip
+    (out / "dr4_info.json").write_text(json.dumps(info, indent=1) + "\n")
+    log(f"dr4: {info}")
 
 
 # ---------------------------------------------------------------------------
@@ -336,9 +446,36 @@ def _roles(source_id, freeze):
     return MsaSplit.from_freeze(freeze).partition(source_id)
 
 
-def load_joined(out: Path):
+BLEND_COLS = ("f_1", "f_3", "f_8")
+
+
+def attach_dr4(ph: pd.DataFrame, out: Path) -> tuple[pd.DataFrame, dict]:
+    """Replace the DR3 Gaia bands by DR4's (stars without a DR4 key are dropped)
+    and add the DR4 source_id, key route and neighbour features."""
+    d4 = pd.read_parquet(out / "dr4_labelled.parquet")
+    n0 = len(ph)
+    ph = ph.merge(d4.rename(columns={"source_id": "dr4_source_id"}),
+                  left_on="source_id", right_on="dr3_source_id", how="inner")  # fmt: skip
+    for b, k in GAIA_DR4_BANDS.items():
+        m = ph[f"phot_{k}_mean_mag"].to_numpy("f8")
+        foe = ph[f"phot_{k}_mean_flux_over_error"].to_numpy("f8")
+        with np.errstate(invalid="ignore", divide="ignore"):
+            e = 1.0857 / foe
+        bad = ~np.isfinite(m) | ~np.isfinite(e) | (e <= 0) | (e > 0.5)
+        ph[f"m_{b}"] = np.where(bad, np.nan, m).astype("f4")
+        ph[f"e_{b}"] = np.where(bad, np.nan, e).astype("f4")
+    info = {"stars_v1a": n0, "stars_with_dr4_key": int(len(ph)),
+            "key_routes": ph["key_route"].value_counts().to_dict()}  # fmt: skip
+    return ph, info
+
+
+def load_joined(out: Path, gaia: str = "dr4"):
     ph = pd.read_parquet(out / "photometry_labelled.parquet")
     rec = pd.read_parquet(out / "records_selected.parquet")
+    dr4_info = None
+    if gaia == "dr4":
+        ph, dr4_info = attach_dr4(ph, out)
+        log(f"dr4 join: {dr4_info}")
     ph = ph.sort_values("source_id", kind="stable").reset_index(drop=True)
     pos = np.searchsorted(ph["source_id"].to_numpy(), rec["source_id"].to_numpy())
     pos = np.minimum(pos, len(ph) - 1)
@@ -347,11 +484,12 @@ def load_joined(out: Path):
     rec["star"] = pos[hit]
     mags = ph[[f"m_{b}" for b in BANDS]].to_numpy("f4")
     errs = ph[[f"e_{b}" for b in BANDS]].to_numpy("f4")
-    return ph, rec, mags, errs
+    blend = ph[list(BLEND_COLS)].to_numpy("f8") if gaia == "dr4" else None
+    return ph, rec, mags, errs, blend, dr4_info
 
 
 def stage_fit(a, out: Path):
-    ph, rec, mags, errs = load_joined(out)
+    ph, rec, mags, errs, blend, dr4_info = load_joined(out, a.gaia)
     log(f"fit: {len(rec)} records of {rec['star'].nunique()} stars with photometry")
     sv = rec["survey"].astype("category")
     surveys = sorted(str(c) for c in sv.cat.categories)
@@ -378,16 +516,23 @@ def stage_fit(a, out: Path):
         rec["teff"].to_numpy("f8")[sub], rec["logg"].to_numpy("f8")[sub],
         rec["fe_h"].to_numpy("f8")[sub], e_lab[sub], gidx[sub], groups,
         ph["map_ebv"].to_numpy("f8")[star[sub]], np.ones(len(sub), bool),
-        config=cfg, log=log,
+        config=cfg, blend=None if blend is None else blend[star[sub]], log=log,
     )  # fmt: skip
     np.savez(out / "model.npz", **model.to_dict())
     log("estimate: all labelled stars")
     est = R.estimate(
         model, mags, errs, rec["teff"].to_numpy("f8"), rec["logg"].to_numpy("f8"),
-        rec["fe_h"].to_numpy("f8"), e_lab, gidx, star, len(ph),
+        rec["fe_h"].to_numpy("f8"), e_lab, gidx, star, len(ph), blend=blend,
     )  # fmt: skip
     std_resid = est.pop("std_resid")
-    res = pd.DataFrame({"source_id": ph["source_id"].to_numpy("i8")})
+    if a.gaia == "dr4":
+        res = pd.DataFrame({"source_id": ph["dr4_source_id"].to_numpy("i8"),
+                            "dr3_source_id": ph["source_id"].to_numpy("i8"),
+                            "key_route": ph["key_route"].to_numpy()})  # fmt: skip
+        for c in (*BLEND_COLS, "n_nb8", "sep_nn", "dg_nn", "near_edge", "blended"):
+            res[c] = ph[c].to_numpy()
+    else:
+        res = pd.DataFrame({"source_id": ph["source_id"].to_numpy("i8")})
     for k, v in est.items():
         res[k] = v.astype("f4") if v.dtype.kind == "f" else v
     res["sfd_ebv"] = ph["sfd_ebv"].to_numpy("f4")
@@ -410,6 +555,20 @@ def stage_fit(a, out: Path):
     )
     (out / "colour_residuals.json").write_text(json.dumps(cr, indent=1) + "\n")
     diag["map"] = map_info
+    diag["gaia"] = a.gaia
+    if dr4_info is not None:
+        diag["dr4_join"] = dr4_info
+    if model.noise.blend_b is not None:
+        diag["blend_b"] = {c: np.round(model.noise.blend_b[j], 4).tolist()
+                           for j, c in enumerate(model.colour_names)}  # fmt: skip
+    if model.noise.sig_slope is not None:
+        diag["label_noise_slope"] = {g: np.round(model.noise.sig_slope[i], 3).tolist()
+                                     for i, g in enumerate(groups)}  # fmt: skip
+    rc = res["rejected_colour"].to_numpy()
+    diag["rejected_colour_counts"] = {
+        model.colour_names[j]: int((rc == j).sum())
+        for j in range(len(model.colour_names))
+    }
     if model.mag_terms is not None:
         diag["magnitude_terms"] = {
             "knots": model.mag_terms.knots.tolist(),
@@ -497,6 +656,7 @@ def colour_residuals(
 G_EDGES = (-np.inf, 13.5, 15, 16, 17, 18, np.inf)
 TEFF_EDGES = (0, 4000, 4500, 5000, 5500, 6000, 6500, 7500, np.inf)
 MAP_EDGES = (0.0, 0.02, 0.05, 0.1, 0.3, 1.0, 5.0)
+F_EDGES = (0.0, 1e-4, 0.01, 0.1, 1.0, np.inf)  # neighbour contamination f_3
 
 
 def _nmad(x):
@@ -566,6 +726,16 @@ def qa_tables(e: pd.DataFrame, max_map: float = 0.02, mcol: str = "map_ebv") -> 
     q["ratio_to_map"] = _binned(held[held[mcol] > 0], mcol, MAP_EDGES, ratio)
     above = held["ebv"] - held[mcol] > 3 * held["e_ebv"]
     q["frac_above_map_3sigma"] = round(float(above.mean()), 4)
+    if "f_3" in held:
+        q["low_dust_pull_by_f3"] = _binned(low, "f_3", F_EDGES, pull)
+        q["held_out_chi2_by_f3"] = _binned(
+            held, "f_3", F_EDGES,
+            lambda d: round(float(np.median(d["chi2"] / d["dof"].clip(lower=1))), 3),
+        )  # fmt: skip
+        q["low_dust_pull_near_edge"] = {
+            "near": pull(low[low["near_edge"].astype(bool)]),
+            "inside": pull(low[~low["near_edge"].astype(bool)]),
+        }
     q["sigma_by_G"] = _binned(held, "phot_g_mean_mag", G_EDGES,
                               lambda d: round(float(np.median(d["e_ebv"])), 4))  # fmt: skip
     q["n"] = {"stars": int(len(e)), "labelled": int(ok.sum()), "held_out": int(len(held)),
@@ -583,7 +753,10 @@ def qa_pairs(
     """Wide binaries share E(B-V): z = dE / sqrt(s1^2 + s2^2) should be N(0, 1).
     Also by angular separation (blending in ground-based and WISE photometry grows
     as pairs get closer) and by the magnitude difference of the two stars."""
-    idx = pd.Series(np.arange(len(e)), index=e["source_id"].to_numpy())
+    key = (
+        "dr3_source_id" if "dr3_source_id" in e else "source_id"
+    )  # El-Badry ids are DR3
+    idx = pd.Series(np.arange(len(e)), index=e[key].to_numpy())
     keep = (
         np.ones(len(pair1), bool)
         if pair_r is None
@@ -758,6 +931,16 @@ def main(argv=None):
         "--max-partitions", type=int, default=0, help="debug: first N partitions"
     )
     p.add_argument("--max-map-ebv", type=float, default=0.02)
+    p.add_argument(
+        "--gaia",
+        choices=["dr3", "dr4"],
+        default="dr4",
+        help="Gaia photometry and keys: dr4 (v7.2) needs the dr4 stage",
+    )
+    p.add_argument("--dr4-root", default="/arc/projects/hats/gaia/dr4")
+    p.add_argument(
+        "--dr4-nbhd", default="/arc/projects/hats/gaia/dr4_dr3_neighbourhood"
+    )
     p.add_argument(
         "--map",
         choices=["sfd", "csfd"],

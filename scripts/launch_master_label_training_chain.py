@@ -1593,6 +1593,25 @@ EBV_V71 = "reddening_labels_20261203_v7p1"
 STEPS["ebv-labels-v7p1"] = dict(STEPS["ebv-labels-v7"], run_id=EBV_V71)
 
 
+# E(B-V) labels v7.2 on Gaia DR4 (released 2 Dec 2026; HATS trees /arc/projects/hats/
+# gaia/dr4 and dr4_dr3_neighbourhood): DR3 keys through probable_match (data.md 3.8),
+# DR4 G/BP/RP, neighbour contamination features within 16" from all DR4 sources, a
+# fitted blending variance per colour (v7.1 wide-binary pulls: NMAD 8.4 below 2",
+# 3.1 at 2-4", 1.1 beyond 16"), Teff-dependent label-noise floors and the rejected
+# colour per star. Survey photometry stays photometry_v1a (DR3-keyed).
+EBV_V72 = "reddening_labels_20261208_v7p2"
+STEPS["ebv-labels-v7p2"] = dict(
+    STEPS["ebv-labels-v7"],
+    run_id=EBV_V72,
+    command=STEPS["ebv-labels-v7"]["command"].replace(
+        " --workers 8",
+        " --gaia dr4 --dr4-root /arc/projects/hats/gaia/dr4"
+        " --dr4-nbhd /arc/projects/hats/gaia/dr4_dr3_neighbourhood --workers 8",
+    ),
+)
+assert "--gaia dr4" in STEPS["ebv-labels-v7p2"]["command"]
+
+
 # Read-only audit of every HATS catalogue under /arc/projects/hats, the community tree
 # Pensus maintains (docs/hats-survey-audit-20261124.md): directory listings, small
 # metadata files, every partition footer, a stratified sample of partitions (with a

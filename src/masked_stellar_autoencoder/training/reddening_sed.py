@@ -378,7 +378,13 @@ LABEL_NOISE_INIT = (30.0, 0.05, 0.03)  # Teff K, log g dex, [Fe/H] dex
 
 @dataclass
 class NoiseModel:
-    """C = Cphot(kappa) + diag(tau(Teff)^2) + A Sigma_theta A^T."""
+    """C = Cphot(kappa) + diag(tau(Teff)^2 + blend^2) + A Sigma_theta A^T.
+
+    blend_j = sum_k b_jk f_k: contamination by neighbours, with f_k the star's
+    flux-weighted neighbour features (``blend`` arrays, e.g. sum of
+    10^(-0.4 dG) exp(-sep^2 / 2 s_k^2) at a few scales s_k). Label-noise floor
+    sigma_gp exp(s_gp (theta - 0.9)), theta = 5040 / Teff of the record.
+    """
 
     kappa: np.ndarray  # (B,) scale on quoted band errors
     tau: np.ndarray  # (J, n_bins) intrinsic scatter per colour and Teff bin
@@ -390,6 +396,8 @@ class NoiseModel:
     # error floor of the reference band (common to every colour; quoted Gaia G
     # errors omit the calibration floor, which a scale cannot model)
     ref_floor: float = 1e-3
+    blend_b: np.ndarray | None = None  # (J, F) blending amplitudes (mag per unit f)
+    sig_slope: np.ndarray | None = None  # (G, 3) d log sigma / d theta
 
     @classmethod
     def initial(cls, n_bands, colour_band, ref, n_groups) -> NoiseModel:
@@ -404,17 +412,34 @@ class NoiseModel:
         k = np.searchsorted(self.edges, np.asarray(teff, "f8"), side="right") - 1
         return np.clip(k, 0, len(self.edges) - 2)
 
-    def covariance(self, errs, teff, jac, e_lab, group) -> np.ndarray:
-        """(N, J, J) colour covariance. ``jac`` (N, J, 3); ``e_lab`` (N, 3)."""
-        return _covariance_np(self, errs, teff, jac, e_lab, group)
+    def covariance(self, errs, teff, jac, e_lab, group, blend=None) -> np.ndarray:
+        """(N, J, J) colour covariance. ``jac`` (N, J, 3); ``e_lab`` (N, 3);
+        ``blend`` (N, F) neighbour features or None."""
+        return _covariance_np(self, errs, teff, jac, e_lab, group, blend)
+
+    def label_var(self, group, e_lab, teff) -> np.ndarray:
+        """(N, 3) label-noise variance of records."""
+        g = np.asarray(group, "i8")
+        slope = None if self.sig_slope is None else self.sig_slope[g]
+        return _label_var(self.lam[g], self.sig[g], e_lab, teff, slope)
+
+    def blend_sd(self, blend) -> np.ndarray | None:
+        """(N, J) blending standard deviation, or None."""
+        if blend is None or self.blend_b is None:
+            return None
+        f = np.nan_to_num(np.asarray(blend, "f8"), nan=0.0)
+        return f @ self.blend_b.T
 
 
-def _label_var(lam, sig, e_lab):
+def _label_var(lam, sig, e_lab, teff=None, slope=None):
     e = np.nan_to_num(np.asarray(e_lab, "f8"), nan=0.0)
+    if slope is not None and teff is not None:
+        th = 5040.0 / np.asarray(teff, "f8")[:, None] - 0.9
+        sig = sig * np.exp(np.asarray(slope) * np.nan_to_num(th))
     return (lam * e) ** 2 + sig**2
 
 
-def _covariance_np(nm: NoiseModel, errs, teff, jac, e_lab, group):
+def _covariance_np(nm: NoiseModel, errs, teff, jac, e_lab, group, blend=None):
     errs = np.asarray(errs, "f8")
     e_c = nm.kappa[nm.colour_band][None] * errs[:, nm.colour_band]
     e_r2 = (nm.kappa[nm.ref] * np.nan_to_num(errs[:, nm.ref])) ** 2 + nm.ref_floor**2
@@ -422,21 +447,29 @@ def _covariance_np(nm: NoiseModel, errs, teff, jac, e_lab, group):
     idx = np.arange(len(nm.colour_band))
     tau = nm.tau[:, nm.teff_bin(teff)].T  # (N, J)
     C[:, idx, idx] += np.nan_to_num(e_c) ** 2 + tau**2
-    g = np.asarray(group, "i8")
-    var = _label_var(nm.lam[g], nm.sig[g], e_lab)  # (N, 3)
+    bsd = nm.blend_sd(blend)
+    if bsd is not None:
+        C[:, idx, idx] += bsd**2
+    var = nm.label_var(group, e_lab, teff)  # (N, 3)
     A = np.nan_to_num(jac)
     C += np.einsum("njp,np,nkp->njk", A, var, A)
     return C
 
 
+BLEND_INIT = 1e-3
+
+
 def fit_noise_model(
     nm: NoiseModel, resid: np.ndarray, errs, teff, jac, e_lab, group, *,
-    max_stars: int = 200_000, seed: int = 0, prior_log_scale: float = 1.0,
-    max_iter: int = 200,
+    blend=None, max_stars: int = 200_000, seed: int = 0,
+    prior_log_scale: float = 1.0, max_iter: int = 200,
 ) -> tuple[NoiseModel, dict]:  # fmt: skip
     """Maximum likelihood of calibration residuals r ~ N(0, C) (missing colours
     marginalised exactly). Weak log-normal priors (sd ``prior_log_scale``) on
-    kappa and lambda around 1 keep weakly identified scales finite."""
+    kappa and lambda around 1 keep weakly identified scales finite. With ``blend``
+    (N, F) the blending amplitudes b (J, F) >= 0 are fitted too; a sampled subset
+    rich in blended stars would be ideal, but the calibration stars are used as
+    drawn (blended ones are rare and take what weight they have)."""
     import torch
 
     rng = np.random.default_rng(seed)
@@ -456,6 +489,16 @@ def fit_noise_model(
     )
     g = torch.as_tensor(np.asarray(group, "i8")[take])
     tb = torch.as_tensor(nm.teff_bin(np.asarray(teff)[take]))
+    th = torch.as_tensor(
+        np.nan_to_num(5040.0 / np.asarray(teff, "f8")[take] - 0.9)[:, None], dtype=dt
+    )
+    if blend is not None:
+        F = np.asarray(blend, "f8").shape[1]
+        fb = torch.as_tensor(
+            np.nan_to_num(np.asarray(blend, "f8")[take], nan=0.0), dtype=dt
+        )
+    else:
+        F, fb = 0, None
     cb = torch.as_tensor(nm.colour_band)
     J = len(nm.colour_band)
     # only parameters with data are fitted
@@ -467,7 +510,14 @@ def fit_noise_model(
         "log_lam": torch.tensor(np.log(nm.lam), dtype=dt, requires_grad=True),
         "log_sig": torch.tensor(np.log(nm.sig), dtype=dt, requires_grad=True),
         "log_floor": torch.tensor(np.log(nm.ref_floor), dtype=dt, requires_grad=True),
-    }
+        "sig_slope": torch.tensor(
+            nm.sig_slope if nm.sig_slope is not None else np.zeros(nm.sig.shape),
+            dtype=dt, requires_grad=True,
+        ),
+    }  # fmt: skip
+    if F:
+        b0 = nm.blend_b if nm.blend_b is not None else np.full((J, F), BLEND_INIT)
+        p["log_blend"] = torch.tensor(np.log(b0), dtype=dt, requires_grad=True)
     eye = torch.eye(J, dtype=dt)
     mm = m[:, :, None] * m[:, None, :]
     bad_rows = [0]
@@ -478,8 +528,12 @@ def fit_noise_model(
         e_r2 = (kap[int(nm.ref)] * E[:, int(nm.ref)]) ** 2 + p["log_floor"].exp() ** 2
         C = e_r2[:, None, None] * torch.ones(1, J, J, dtype=dt)
         tau = p["log_tau"].exp()[:, tb].T
-        C = C + torch.diag_embed(e_c**2 + tau**2)
-        var = (p["log_lam"].exp()[g] * el) ** 2 + p["log_sig"].exp()[g] ** 2
+        diag = e_c**2 + tau**2
+        if F:
+            diag = diag + (fb @ p["log_blend"].exp().T) ** 2
+        C = C + torch.diag_embed(diag)
+        sig = p["log_sig"].exp()[g] * torch.exp(p["sig_slope"][g] * th)
+        var = (p["log_lam"].exp()[g] * el) ** 2 + sig**2
         C = C + torch.einsum("njp,np,nkp->njk", A, var, A)
         C = C * mm + eye * (1 - m)[:, None, :]
         L, info = torch.linalg.cholesky_ex(C)
@@ -514,6 +568,8 @@ def fit_noise_model(
         p["log_kappa"].exp().detach().numpy(), p["log_tau"].exp().detach().numpy(),
         p["log_lam"].exp().detach().numpy(), p["log_sig"].exp().detach().numpy(),
         nm.ref, nm.colour_band, nm.edges, float(p["log_floor"].detach().exp()),
+        p["log_blend"].detach().exp().numpy() if F else None,
+        p["sig_slope"].detach().numpy(),
     )  # fmt: skip
     # Teff bins without calibration stars keep their initial tau; report them.
     filled = np.zeros_like(nm.tau, bool)
@@ -564,6 +620,7 @@ def gls_ebv(
     m = np.isfinite(r) & np.isfinite(k) & (k != 0)
     n_col = m.sum(1)
     flags = np.zeros(len(r), "i4")
+    rej = np.full(len(r), -1, "i2")
     E, sig, chi2, dof, std = _gls(r, k, C, m)
     p = chi2_dist.sf(chi2, np.maximum(dof, 1))
     bad = (p < reject_p) & (n_col >= 3)
@@ -571,6 +628,7 @@ def gls_ebv(
         m2 = m.copy()
         worst = np.argmax(np.abs(std[bad]), axis=1)
         m2[np.flatnonzero(bad), worst] = False
+        rej[np.flatnonzero(bad)] = worst
         E2, s2, c2, d2, _ = _gls(r[bad], k[bad], C[bad], m2[bad])
         E[bad], sig[bad], chi2[bad], dof[bad] = E2, s2, c2, d2
         m[bad] = m2[bad]
@@ -584,7 +642,8 @@ def gls_ebv(
     res = r - k * np.nan_to_num(E)[:, None]
     std_resid = np.where(m, res / np.sqrt(np.diagonal(C, axis1=1, axis2=2)), np.nan)
     return {"ebv": E, "e_ebv": sig, "chi2": chi2, "dof": dof, "flags": flags,
-            "n_colours": m.sum(1).astype("i2"), "std_resid": std_resid.astype("f4")}  # fmt: skip
+            "n_colours": m.sum(1).astype("i2"), "std_resid": std_resid.astype("f4"),
+            "rejected_colour": rej}  # fmt: skip
 
 
 def combine_records(
@@ -666,6 +725,8 @@ class SedReddeningModel:
             "n_cal": i.n_cal, "rho_a": v.a, "rho_b": v.b, "i_bp": v.i_bp, "i_rp": v.i_rp,
             "kappa": n.kappa, "tau": n.tau, "lam": n.lam, "sig": n.sig, "tau_edges": n.edges,
             "ref_floor": n.ref_floor,
+            **({"blend_b": n.blend_b} if n.blend_b is not None else {}),
+            **({"sig_slope": n.sig_slope} if n.sig_slope is not None else {}),
             **({"mag_knots": self.mag_terms.knots, "mag_values": self.mag_terms.values}
                if self.mag_terms is not None else {}),
         }  # fmt: skip
@@ -682,7 +743,7 @@ class SedReddeningModel:
         )  # fmt: skip
         vec = ReddeningVector(d["rho_a"], d["rho_b"], int(d["i_bp"]), int(d["i_rp"]))
         nm = NoiseModel(d["kappa"], d["tau"], d["lam"], d["sig"], ref, cb, d["tau_edges"],
-                        float(d["ref_floor"]))  # fmt: skip
+                        float(d["ref_floor"]), d.get("blend_b"), d.get("sig_slope"))  # fmt: skip
         mt = (MagnitudeTerms(np.asarray(d["mag_knots"]), np.asarray(d["mag_values"]))
               if "mag_knots" in d else None)  # fmt: skip
         return cls([str(b) for b in d["bands"]], ref, cb, intr, vec, nm,
@@ -702,13 +763,14 @@ def make_colours(mags: np.ndarray, errs: np.ndarray, ref: int):
 def fit_model(
     mags, errs, bands: list[str], ref: str, teff, logg, feh, e_lab, group,
     groups: list[str], map_ebv, fit_mask, *, bp: str = "gaia_bp", rp: str = "gaia_rp",
-    config: SedReddeningConfig | None = None, log=print,
+    config: SedReddeningConfig | None = None, blend=None, log=print,
 ) -> tuple[SedReddeningModel, dict]:  # fmt: skip
     """Fit intrinsic colours, reddening vector and noise on record-level rows.
 
     Every array has one row per label record (the star's photometry repeated).
     ``fit_mask`` selects the rows the fit may use (msa-split FIT stars). ``group``
-    indexes ``groups`` (``groups[0] == "_pooled"``).
+    indexes ``groups`` (``groups[0] == "_pooled"``). ``blend`` (N, F): neighbour
+    contamination features per row (None: no blending term).
     """
     cfg = config or SedReddeningConfig()
     ref_i = bands.index(ref)
@@ -769,10 +831,11 @@ def fit_model(
     # clip what the intrinsic fit clipped: > 5 x its scatter in any colour
     s = intr.scatter[used[cal]]
     wild = (np.abs(resid) > 5 * s).any(axis=1)
+    bl = None if blend is None else np.asarray(blend, "f8")[cal][~wild]
     nm, ninfo = fit_noise_model(
         nm0, resid[~wild], np.asarray(errs, "f8")[cal][~wild], teff[cal][~wild],
         jac[~wild], np.asarray(e_lab, "f8")[cal][~wild], used[cal][~wild],
-        max_stars=cfg.noise_max_stars, seed=cfg.seed,
+        blend=bl, max_stars=cfg.noise_max_stars, seed=cfg.seed,
     )  # fmt: skip
     ninfo["n_calibration"] = int(cal.sum())
     ninfo["n_dropped_wild"] = int(wild.sum())
@@ -786,7 +849,7 @@ def fit_model(
 
 def estimate(
     model: SedReddeningModel, mags, errs, teff, logg, feh, e_lab, group, star,
-    n_star: int,
+    n_star: int, blend=None,
 ) -> dict[str, np.ndarray]:  # fmt: skip
     """Per-star E(B-V) from all its records.
 
@@ -818,7 +881,7 @@ def estimate(
         ns = s1 - s0
         c0 = intr.predict(teff[rec], logg[rec], feh[rec], used[rec])
         jac = intr.jacobian(teff[rec], logg[rec], feh[rec], used[rec])
-        var = _label_var(nm.lam[used[rec]], nm.sig[used[rec]], e_lab[rec])
+        var = nm.label_var(used[rec], e_lab[rec], teff[rec])
         Lr = np.einsum("rjp,rp,rkp->rjk", np.nan_to_num(jac), var, np.nan_to_num(jac))
         c0s, Ls = combine_records(c0, Lr, loc, ns)
         n_rec = np.bincount(loc, minlength=ns)
@@ -835,6 +898,7 @@ def estimate(
         Cp = _covariance_np(
             nm, e_s, np.nan_to_num(teff_s, nan=5000.0),
             np.zeros((ns, J, 3)), np.zeros((ns, 3)), np.zeros(ns, "i8"),
+            None if blend is None else blend[s0:s1],
         )  # fmt: skip
         # _covariance_np adds the group-0 label floor with zero Jacobian: no-op
         C = Cp + Ls
