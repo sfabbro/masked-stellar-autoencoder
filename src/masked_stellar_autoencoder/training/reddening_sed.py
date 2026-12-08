@@ -368,6 +368,49 @@ def fit_magnitude_terms(
     return MagnitudeTerms(knots, vals)
 
 
+@dataclass
+class BlendShift:
+    """Mean colour shift from neighbours' light: delta_j = sum_k a_jk f_k (signed),
+    fitted on calibration stars; colours are corrected as c_j - delta_j. The scatter
+    left about it is the noise model's blending variance."""
+
+    coef: np.ndarray  # (J, F)
+
+    def __call__(self, blend) -> np.ndarray:
+        f = np.nan_to_num(np.asarray(blend, "f8"), nan=0.0)
+        return f @ self.coef.T
+
+
+def fit_blend_shift(
+    resid: np.ndarray, blend: np.ndarray, *, clip: float = 4.0, iterations: int = 5,
+    min_blended: int = 200, f_min: float = 1e-3,
+) -> BlendShift:  # fmt: skip
+    """Robust least squares (no intercept) of calibration residuals on the blend
+    features, per colour, over stars with any feature above ``f_min`` (the
+    unblended ones carry no information on a and only add noise to the clip)."""
+    resid = np.asarray(resid, "f8")
+    f = np.nan_to_num(np.asarray(blend, "f8"), nan=0.0)
+    coef = np.zeros((resid.shape[1], f.shape[1]))
+    hit = f.max(axis=1) > f_min
+    for j in range(resid.shape[1]):
+        ok = hit & np.isfinite(resid[:, j])
+        if ok.sum() < min_blended:
+            continue
+        X, y = f[ok], resid[ok, j]
+        keep = np.ones(len(y), bool)
+        beta = np.zeros(f.shape[1])
+        for _ in range(iterations):
+            beta, *_ = np.linalg.lstsq(X[keep], y[keep], rcond=None)
+            r = y - X @ beta
+            sc = 1.4826 * np.median(np.abs(r[keep] - np.median(r[keep])))
+            new = np.abs(r) < clip * max(sc, 1e-4)
+            if (new == keep).all():
+                break
+            keep = new
+        coef[j] = beta
+    return BlendShift(coef)
+
+
 # ---------------------------------------------------------------------------
 # Noise model
 # ---------------------------------------------------------------------------
@@ -456,7 +499,10 @@ def _covariance_np(nm: NoiseModel, errs, teff, jac, e_lab, group, blend=None):
     return C
 
 
-BLEND_INIT = 1e-3
+# Start well inside the identifiable range: with b = exp(theta) the variance
+# gradient scales as b^2, so a tiny start (1e-3 in the first v7.2 test) never moves.
+BLEND_INIT = 0.05
+BLEND_PRIORITY_F = 0.01  # noise-fit sample keeps every star with max f above this
 
 
 def fit_noise_model(
@@ -474,11 +520,22 @@ def fit_noise_model(
 
     rng = np.random.default_rng(seed)
     n = len(resid)
-    take = (
-        rng.choice(n, size=min(n, max_stars), replace=False)
-        if n > max_stars
-        else np.arange(n)
-    )
+    if n > max_stars:
+        # blended stars are rare among calibration stars: keep them all, fill at random
+        pri = np.zeros(n, bool)
+        if blend is not None:
+            pri = np.nan_to_num(np.asarray(blend, "f8")).max(axis=1) > BLEND_PRIORITY_F
+            if pri.sum() > max_stars // 2:
+                pri[
+                    rng.choice(
+                        np.flatnonzero(pri), pri.sum() - max_stars // 2, replace=False
+                    )
+                ] = False
+        rest = np.flatnonzero(~pri)
+        fill = rng.choice(rest, size=max_stars - int(pri.sum()), replace=False)
+        take = np.sort(np.concatenate([np.flatnonzero(pri), fill]))
+    else:
+        take = np.arange(n)
     dt = torch.float64
     r = torch.as_tensor(np.nan_to_num(resid[take]), dtype=dt)
     m = torch.as_tensor(np.isfinite(resid[take]), dtype=dt)
@@ -703,13 +760,16 @@ class SedReddeningModel:
     noise: NoiseModel
     config: SedReddeningConfig
     mag_terms: MagnitudeTerms | None = None
+    blend_shift: BlendShift | None = None
 
-    def corrected_colours(self, mags, errs) -> np.ndarray:
-        """Colours of ``mags`` minus the magnitude terms."""
+    def corrected_colours(self, mags, errs, blend=None) -> np.ndarray:
+        """Colours of ``mags`` minus the magnitude terms and the blending shift."""
         mags = np.asarray(mags, "f8")
         colours, _ = make_colours(mags, errs, self.ref)
         if self.mag_terms is not None:
             colours = self.mag_terms.correct(colours, mags[:, self.colour_band])
+        if self.blend_shift is not None and blend is not None:
+            colours = colours - self.blend_shift(blend)
         return colours
 
     @property
@@ -729,6 +789,7 @@ class SedReddeningModel:
             **({"sig_slope": n.sig_slope} if n.sig_slope is not None else {}),
             **({"mag_knots": self.mag_terms.knots, "mag_values": self.mag_terms.values}
                if self.mag_terms is not None else {}),
+            **({"blend_shift": self.blend_shift.coef} if self.blend_shift is not None else {}),
         }  # fmt: skip
 
     @classmethod
@@ -746,8 +807,9 @@ class SedReddeningModel:
                         float(d["ref_floor"]), d.get("blend_b"), d.get("sig_slope"))  # fmt: skip
         mt = (MagnitudeTerms(np.asarray(d["mag_knots"]), np.asarray(d["mag_values"]))
               if "mag_knots" in d else None)  # fmt: skip
+        bs = BlendShift(np.asarray(d["blend_shift"])) if "blend_shift" in d else None
         return cls([str(b) for b in d["bands"]], ref, cb, intr, vec, nm,
-                   config or SedReddeningConfig(), mt)  # fmt: skip
+                   config or SedReddeningConfig(), mt, bs)  # fmt: skip
 
 
 def make_colours(mags: np.ndarray, errs: np.ndarray, ref: int):
@@ -786,8 +848,15 @@ def fit_model(
     raw = colours
     band_mags = np.asarray(mags, "f8")[:, cb]
     mt = MagnitudeTerms.zeros(len(cb))
+    fb = None if blend is None else np.nan_to_num(np.asarray(blend, "f8"), nan=0.0)
+    bs = None if fb is None else BlendShift(np.zeros((len(cb), fb.shape[1])))
+
+    def corrected():
+        c = mt.correct(raw, band_mags)
+        return c if bs is None else c - bs(fb)
+
     for it in range(cfg.iterations):
-        colours = mt.correct(raw, band_mags)
+        colours = corrected()
         intr = fit_intrinsic_colours(
             colours[fit], teff[fit], logg[fit], feh[fit], group[fit], groups,
             map_ebv[fit], vec, max_map_ebv=cfg.max_map_ebv, degree=cfg.degree,
@@ -801,9 +870,21 @@ def fit_model(
             cal_m = fit & (used >= 0) & np.isfinite(map_ebv) & (map_ebv >= 0)
             cal_m &= map_ebv < cfg.max_map_ebv
             xr = np.where(np.isfinite(x[cal_m]), x[cal_m], 1.0)
-            res_m = raw[cal_m] - c0[cal_m] - vec(xr) * map_ebv[cal_m, None]
+            unbl = raw if bs is None else raw - bs(fb)
+            res_m = unbl[cal_m] - c0[cal_m] - vec(xr) * map_ebv[cal_m, None]
             mt = fit_magnitude_terms(res_m, band_mags[cal_m])
-            colours = mt.correct(raw, band_mags)
+        if bs is not None:
+            # backfitting: mean blending shift from the magnitude-corrected residuals
+            cal_b = fit & (used >= 0) & np.isfinite(map_ebv) & (map_ebv >= 0)
+            cal_b &= map_ebv < cfg.max_map_ebv
+            xr = np.where(np.isfinite(x[cal_b]), x[cal_b], 1.0)
+            res_b = (
+                mt.correct(raw, band_mags)[cal_b]
+                - c0[cal_b]
+                - vec(xr) * map_ebv[cal_b, None]
+            )
+            bs = fit_blend_shift(res_b, fb[cal_b])
+        colours = corrected()
         lo, hi = cfg.vector_map_range
         red = fit & (used >= 0) & (map_ebv >= lo) & (map_ebv <= hi)
         vec, vinfo = fit_reddening_vector(
@@ -844,7 +925,9 @@ def fit_model(
         f"noise fit: {ninfo['n_stars']} stars, nll {ninfo['nll_start']:.3f} -> {ninfo['nll_end']:.3f}"
     )
     diag["mag_knots"] = mt.knots.tolist()
-    return SedReddeningModel(list(bands), ref_i, cb, intr, vec, nm, cfg, mt), diag
+    if bs is not None:
+        diag["blend_shift"] = np.round(bs.coef, 4).tolist()
+    return SedReddeningModel(list(bands), ref_i, cb, intr, vec, nm, cfg, mt, bs), diag
 
 
 def estimate(
@@ -893,7 +976,9 @@ def estimate(
         k = vec(np.where(np.isfinite(x), x, 1.0))
         k[~np.isfinite(x)] = np.nan
         e_s = np.asarray(errs[s0:s1], "f8")
-        colours = model.corrected_colours(mags[s0:s1], e_s)
+        colours = model.corrected_colours(
+            mags[s0:s1], e_s, None if blend is None else blend[s0:s1]
+        )
         r = colours - c0s
         Cp = _covariance_np(
             nm, e_s, np.nan_to_num(teff_s, nan=5000.0),

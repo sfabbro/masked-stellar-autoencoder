@@ -400,7 +400,7 @@ def test_magnitude_terms_mask_failed_band():
     assert out[0, 1] == pytest.approx(-0.05) and np.isfinite(out[1, 1])
 
 
-def _blend_sky(seed=8):
+def _blend_sky(seed=8, shift=None):
     """A sky where 25 % of stars have a neighbour: feature f2 (the middle scale)
     drives extra noise b_j * f2 in the ground-based colours (Gaia BP/RP clean)."""
     d = sky(seed=seed)
@@ -415,6 +415,8 @@ def _blend_sky(seed=8):
     for b, amp in b_true.items():
         i = BANDS.index(b)
         d["mags"][:, i] += rng.normal(0, 1, n) * amp * f[:, 1]
+    for b, a in (shift or {}).items():  # systematic contamination: redder light
+        d["mags"][:, BANDS.index(b)] += a * f[:, 1]
     d["blend"] = f
     return d, b_true
 
@@ -469,3 +471,22 @@ def test_label_noise_slope_and_rejected_colour_roundtrip(tmp_path):
     rej = est["rejected_colour"]
     flagged = (est["flags"] & R.FLAG_REJECTED) > 0
     assert ((rej >= 0) == flagged).all()
+
+
+def test_blend_shift_removes_contamination_bias():
+    d, _ = _blend_sky(seed=12, shift={"b_w1": -0.6, "b_i": -0.3})
+    n = len(d["sfd"])
+    fit = np.random.default_rng(23).random(n) < 0.8
+    model, _ = R.fit_model(
+        d["mags"], d["errs"], BANDS, "gaia_g", d["teff"], d["logg"], d["feh"],
+        d["e_lab"], d["group"], GROUPS, d["sfd"], fit, config=CFG, blend=d["blend"],
+        log=lambda *_: None,
+    )  # fmt: skip
+    est = R.estimate(model, d["mags"], d["errs"], d["teff"], d["logg"], d["feh"],
+                     d["e_lab"], d["group"], np.arange(n), n, blend=d["blend"])  # fmt: skip
+    heavy = ~fit & (d["blend"][:, 1] > 0.1) & np.isfinite(est["ebv"])
+    pull = (est["ebv"][heavy] - d["ebv"][heavy]) / est["e_ebv"][heavy]
+    assert abs(np.median(pull)) < 0.3, np.median(pull)
+    ratio = np.array([0.3, 1.0, 2.0])
+    j = model.colour_names.index("b_w1-gaia_g")
+    assert model.blend_shift.coef[j] @ ratio == pytest.approx(-0.6, abs=0.15)
