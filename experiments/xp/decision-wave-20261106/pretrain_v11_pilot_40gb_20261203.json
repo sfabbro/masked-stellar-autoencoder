@@ -1,0 +1,22 @@
+{
+  "run_id": "pretrain_v11_pilot_40gb_20261203",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/pretrain_v11_pilot_40gb_20261203",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/pretrain_v11_pilot_40gb_20261203",
+  "source_commit": "fad597d3de135496949ead2bf8e8951c2096769e",
+  "branch": "wip/optimistic-sagan-a49xhn",
+  "command": "timeout 50m python -u -m masked_stellar_autoencoder.training.pretrain_v11 --config configs/pretrain-v11-pilot-40gb.yaml --max-steps 1000 || echo \"v11 40 GB pilot segment 1 exited $?\" ; \"${pixi_run[@]}\" timeout 50m python -u -m masked_stellar_autoencoder.training.pretrain_v11 --config configs/pretrain-v11-pilot-40gb-nockpt.yaml --max-steps 1000 || echo \"v11 40 GB pilot segment 2 exited $?\"",
+  "utc": "2026-12-09T00:05:53.846642+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "dwzjzobm"
+  ],
+  "resources": {
+    "gpu": 1,
+    "cores": 8,
+    "ram": 64
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "272a708dbe671aced1b026b8dd9f676292a047239fa2660a40411739cc45d391"
+}
