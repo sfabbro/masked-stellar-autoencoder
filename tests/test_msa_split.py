@@ -69,3 +69,46 @@ def test_overrides_take_precedence(tmp_path):
     assert split.partition(keys).tolist() == [3, 4, 2, 3]
     assert split.group_id(keys).tolist() == [7, -1, -1, -1]
     assert split.reserved_reason(keys).tolist() == ["", "gbs_v3", "", ""]
+
+
+def test_string_keys_match_the_spec_vector():
+    u = M.string_unit(["grp:hr23:Melotte_22"])
+    assert u[0] == pytest.approx(0.440677168076, abs=1e-12)
+    B = _builder()
+    assert int(M.string_key64(["gdr4:42"])[0]) == B.key64("gdr4:42")
+
+
+def test_dr4_partition_routes():
+    # DR3 ids with known hash partitions; overrides put 7 in TEST and 8 in QA_RESERVED
+    dr3 = np.arange(1, 400, dtype=np.int64) * 7919
+    hp = M.hash_partition(dr3)
+    fit3 = dr3[hp == M.FIT][:4]
+    test3 = dr3[hp == M.TEST][:1]
+    split = M.MsaSplit([fit3[2]], [M.RESERVED])
+    m4 = [10, 11, 12, 13, 13, 14, 14, 15]
+    m3 = [fit3[0], test3[0], test3[0], fit3[0], test3[0], fit3[1], fit3[2], fit3[3]]
+    dr4 = np.array([10, 11, 12, 13, 14, 99, 15], np.int64)
+    part, route = M.dr4_partition(split, dr4, m4, m3)
+    # 10: fit3[0] also parents 13, so 10 is one of its split children
+    assert part[0] == M.FIT and route[0] == M.SPLIT
+    # 15: one-to-one
+    assert part[6] == M.FIT and route[6] == M.UNIQUE
+    # 11, 12: children of a split TEST source: both TEST
+    assert part[1] == part[2] == M.TEST
+    assert route[1] == route[2] == M.SPLIT
+    # 13: merge of FIT and TEST -> TEST; 14: merge of FIT and reserved -> reserved
+    assert part[3] == M.TEST and route[3] == M.MERGED
+    assert part[4] == M.RESERVED and route[4] == M.MERGED
+    # 99: DR4-only -> hash of the string key
+    assert route[5] == M.GDR4
+    assert part[5] == M.partition_of(M.string_unit(["gdr4:99"]))[0]
+
+
+def test_dr4_partition_never_leaves_held_out():
+    rng = np.random.default_rng(3)
+    dr3 = rng.integers(1, 2**62, 5000)
+    m4 = rng.integers(1, 3000, 5000)  # many merges and splits
+    split = M.MsaSplit([], [])
+    part, _ = M.dr4_partition(split, np.unique(m4), m4, dr3)
+    for d4, p in zip(np.unique(m4), part):
+        assert p == M.hash_partition(dr3[m4 == d4]).max()

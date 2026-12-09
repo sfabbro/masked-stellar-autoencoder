@@ -504,6 +504,9 @@ class (section 3.7), and labelled vs never-labelled companions for co-natal chec
   - Several DR3 sources merged into one DR4 source take the most held-out of their partitions
     (TEST > CAL > DEV > FIT).
   - New DR4 sources use `gdr4:<source_id>`.
+  - Implemented in `src/masked_stellar_autoencoder/data/msa_split.py` (`dr4_partition`, routes
+    `gdr4` / `unique` / `split` / `merged`; QA_RESERVED counts as the most held-out). The caller
+    passes the accepted match pairs. Agreed by the user on 9 Dec 2026.
 - **Pensus.** Gaia-matched objects use the Gaia key. Others use `pensus:<survey>:<native_id>` by the fixed survey
   precedence. Group and reserved lists are re-resolved through the same keys.
 - **Label versions** (master v2, DR4 GSP-Spec, new surveys) change which objects are labelled, never their

@@ -73,27 +73,33 @@ CANFAR Ray cluster, one row per DR4 source, every survey matched by position). I
 both `photometry_v1a` and the never-launched DR3 `gaia-master-full` (§3.1) as the input of layers 1
 and 2. It also fixes the 2MASS keying problem (§7.3), because the match is positional.
 
-Plan once it lands (output location to be given by the user; MSA copies go under
-`/arc/projects/astroai/msa`):
+**User, 9 Dec:** the cross-match is built by Pensus and will appear under `/arc/projects/hats`
+in a few days. That tree is read-only for MSA (§2.4): read it in place, write nothing there.
+MSA waits for it; no v11 pass on the DR3 inputs.
+
+Plan once it lands:
 1. Validate it: one row per DR4 source (`xmatcher/scripts/validate_anchor_output.py --expected-rows
    2000033276`), match-quality columns per survey, separations, `n_within`.
 2. Write the P2 input contract (`docs/programme/input-contract.md`) on its column names, with the
    HATS-audit cleaning rules (§7.3).
-3. Extend the split to DR4 (decision below): a DR4 source with a DR3 counterpart keeps that star's
-   role; a DR4-only source is hashed by its DR4 id. TEST stays label-fresh.
+3. Extend the split to DR4 (agreed 9 Dec; data.md §3.8; implemented as
+   `data/msa_split.py: dr4_partition`): a DR4 source with a DR3 counterpart keeps that star's role,
+   every child of a split DR3 source takes the parent's, a merge takes the most held-out role, and a
+   DR4-only source hashes the key `gdr4:<source_id>`. Nothing leaves a held-out role, so TEST stays
+   label-fresh.
 4. Re-run E(B−V) v7.2 on it: the fit already reads DR4; only the survey-photometry reader changes.
 5. Train v11 on it (one ~20 h pass), then fine-tune (P5), heads (P6), QA (P7), catalogue (P8).
 
 Until then, the useful work is v11 code that does not depend on the inputs: mixing token buckets
 within a step (the loader still runs long photometry-only stretches) and the fine-tune (P5).
 
-### 0.4 Decisions for the user
+### 0.4 Decisions
 
-1. **DR4 split rule** (step 3 above), or keep DR3 ids as the key and carry DR4 ids alongside.
-2. **Where the DR4 cross-match lives** and which surveys and columns it carries.
-3. **Whether to run one v11 pass on the DR3 inputs now** as a baseline (~20 h on one slice), or wait
-   for the DR4 cross-match. Recommended: wait; the inputs change.
-4. Still open from 24 Nov (§8.1): age gauge, globular-cluster members, the age C0c fits.
+Taken 9 Dec: the DR4 split rule above; wait for the DR4 cross-match (Pensus, `/arc/projects/hats`)
+before any v11 pass.
+
+Still open from 24 Nov (§8.1): age gauge, globular-cluster members, the age C0c fits. To check when
+the cross-match lands: which surveys and columns it carries.
 
 ---
 

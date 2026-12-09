@@ -1,4 +1,4 @@
-"""``msa-split-v1`` partitions for any set of Gaia DR3 source ids.
+"""``msa-split-v1`` partitions for Gaia DR3 source ids, and Gaia DR4 sources.
 
 Spec: ``docs/programme/data.md`` section 3, ``docs/programme/datasets.yaml``;
 frozen at ``/arc/projects/astroai/msa/runs/msa_split_v1`` by
@@ -16,6 +16,13 @@ This is the one implementation of the hash in the package (the v11 data
 streamer and the evaluator import it); the frozen builder
 ``scripts/build_msa_split_v1.py`` keeps its own copy, whose script checksum is
 part of the freeze, and ``tests/test_msa_split.py`` checks the two agree.
+
+Gaia DR4 (data.md sections 3.3 and 3.8, ``dr4_partition``): a DR4 source matched
+to DR3 takes its DR3 star's frozen partition; every child of a DR3 source split
+in DR4 takes the parent's; a DR4 source merging several DR3 sources takes the
+most held-out of theirs (QA_RESERVED > TEST > CAL > DEV > FIT); a DR4 source
+without a DR3 counterpart hashes the string key ``gdr4:<source_id>``. Nothing
+moves out of a held-out role, so this is a minor version of the spec.
 """
 
 from __future__ import annotations
@@ -56,7 +63,28 @@ def unit(source_id, salt: int = SALT64) -> np.ndarray:
     a = a.astype(np.int64)
     if np.any(a < 0):
         raise ValueError("negative source id")
-    z = a.view(np.uint64) ^ np.uint64(salt)
+    return _unit64(a.view(np.uint64), salt)
+
+
+def string_key64(keys) -> np.ndarray:
+    """String keys (``gdr4:...``, ``grp:...``) -> uint64 with the top bit set."""
+    top = np.uint64(1 << 63)
+    return np.fromiter(
+        (
+            np.uint64(int.from_bytes(hashlib.sha256(k.encode()).digest()[:8], "little"))
+            | top
+            for k in keys
+        ),
+        np.uint64,
+    )
+
+
+def string_unit(keys, salt: int = SALT64) -> np.ndarray:
+    return _unit64(string_key64(keys), salt)
+
+
+def _unit64(z, salt: int) -> np.ndarray:
+    z = np.asarray(z, np.uint64) ^ np.uint64(salt)
     with np.errstate(over="ignore"):
         z = z + np.uint64(0x9E3779B97F4A7C15)
         z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
@@ -156,3 +184,45 @@ def check_test_vectors() -> None:
         u = float(unit(np.array([key]))[0])
         if abs(u - u_spec) > 1e-12 or int(hash_partition(np.array([key]))[0]) != part:
             raise AssertionError(f"msa-split-v1 test vector failed for {key}")
+
+
+# dr4_partition routes
+DR4_ROUTES = ("gdr4", "unique", "split", "merged")
+GDR4, UNIQUE, SPLIT, MERGED = range(4)
+
+
+def dr4_partition(split: MsaSplit, dr4_source_id, match_dr4, match_dr3):
+    """Partition and key route of Gaia DR4 sources (data.md section 3.8).
+
+    ``match_dr4``/``match_dr3`` are the accepted DR3<->DR4 match pairs (from
+    ``dr4_dr3_neighbourhood``, after the caller's separation and magnitude cuts);
+    pass every pair touching the requested sources so splits and merges are seen.
+    Returns ``(partition uint8, route uint8)``, routes indexing ``DR4_ROUTES``.
+    """
+    dr4 = np.asarray(dr4_source_id, np.int64)
+    part = np.zeros(len(dr4), np.uint8)
+    route = np.full(len(dr4), GDR4, np.uint8)
+    m4 = np.asarray(match_dr4, np.int64)
+    m3 = np.asarray(match_dr3, np.int64)
+    if len(m4) != len(m3):
+        raise ValueError("match_dr4 and match_dr3 differ in length")
+    hit = np.zeros(len(dr4), bool)
+    if len(m4):
+        pairs = np.unique(np.stack([m4, m3], axis=1), axis=0)
+        m4, m3 = pairs[:, 0], pairs[:, 1]
+        role = split.partition(m3)
+        u3, inv3, n_children = np.unique(m3, return_inverse=True, return_counts=True)
+        u4, inv4, n_parents = np.unique(m4, return_inverse=True, return_counts=True)
+        best = np.zeros(len(u4), np.uint8)
+        np.maximum.at(best, inv4, role)  # codes are ordered FIT < ... < QA_RESERVED
+        is_split = np.zeros(len(u4), bool)
+        np.logical_or.at(is_split, inv4, n_children[inv3] > 1)
+        r = np.where(n_parents > 1, MERGED, np.where(is_split, SPLIT, UNIQUE))
+        pos = np.searchsorted(u4, dr4).clip(max=len(u4) - 1)
+        hit = u4[pos] == dr4
+        part[hit] = best[pos[hit]]
+        route[hit] = r[pos[hit]]
+    new = ~hit
+    if new.any():
+        part[new] = partition_of(string_unit(f"gdr4:{i}" for i in dr4[new]))
+    return part, route
