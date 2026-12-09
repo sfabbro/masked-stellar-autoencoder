@@ -1,4 +1,4 @@
-# MSA handoff: training and prediction (2026-11-24)
+# MSA handoff: training and prediction (2026-11-24; status of 2026-12-09 in §0)
 
 Start here in a new session. This page is self-contained: it says what the programme is for, how to
 work, where every product lives, what the models and losses are, how to train and predict, what
@@ -21,6 +21,78 @@ re-checked. Companion documents, all in `docs/programme/`:
 | [`../qa-v10-20261124/`](../qa-v10-20261124/README.md) | first single-evaluator report (v10 chain) |
 | [`../hats-survey-audit-20261124.md`](../hats-survey-audit-20261124.md) | problems of the community HATS trees |
 | [`../gaia-master-data.md`](../gaia-master-data.md) | P1 runbook: Gaia-anchored full-wavelength master |
+
+---
+
+## 0. Where we are (2026-12-09)
+
+Read this first; §1–8 below are the 24 Nov handoff with the rows that changed since updated.
+
+### 0.1 The project in three layers
+
+MSA turns what Gaia and the ground surveys measure for a star (XP spectrum, astrometry, survey
+magnitudes) into Teff, log g, [Fe/H], distance, extinction and age with calibrated uncertainties, for
+every Gaia star.
+
+| Layer | What it is | State on 9 Dec |
+|---|---|---|
+| 1. Inputs | frozen split, spectroscopic label master, survey photometry, reddening labels | split, labels and v1a photometry done **on Gaia DR3**; E(B−V) labels v7.2 done on **DR4** |
+| 2. Encoder (v11) | one network pretrained on all ~1.4 billion FIT stars, no labels | code done, piloted twice, settings fixed; **full pass not run** (~20 h on one 40 GB GPU slice) |
+| 3. Heads, QA, catalogue | small models on the encoder's output that predict the labels; QA; the catalogue | only the **v10** heads exist (older encoder); no product passes all its acceptance rules (§7.1) |
+
+### 0.2 Done since 24 Nov
+
+- **E(B−V) labels rebuilt** (`build_reddening_labels_v7.py`, `training/reddening_sed.py`). v6 used
+  BP−RP only. v7 fits all 20 colours (Gaia, SDSS, SkyMapper, PS1, CatWISE; 2MASS masked) against
+  intrinsic colours from the spectroscopic labels, with a data-driven reddening law and fitted noise,
+  calibrated on the CSFD dust map (Chiang 2023). v7.1 added magnitude-dependent survey terms. v7.2
+  moved to **Gaia DR4** photometry and models blending from DR4 neighbours (mean colour shift and
+  extra scatter). Full sky: 16,961,193 of 17,379,543 labelled stars; scatter against the map 0.0200 mag
+  (BP−RP alone 0.0234); held-out pull NMAD 1.09 (errors about right). Wide-binary pairs closer than
+  2″ now agree (pull NMAD 8.4 → 0.35). Run `reddening_labels_20261208_v7p2`; details §7.1.
+- **v11 sized for the 40 GB GPU slices** and re-piloted (`pretrain_v11_pilot_40gb_20261203`):
+  gradient checkpointing off is ~9 % faster per step (22.0k vs 19.9k rows/s), peaks at 21.7 GB instead
+  of 29.1 GB and had no allocator retries. `configs/pretrain-v11.yaml` now uses it (655,360 tokens,
+  6,144 rows per micro-batch) and `pretrain_v11` sets `expandable_segments:True`. One REC pass
+  (1.36 billion presentations) ≈ 20 h on one H100 MIG 3g.47gb slice, against 71 h on a 1g slice.
+- **Branches:** everything is on `main`; the `wip/*` branches whose work is in `main` are deleted in
+  all four repositories (§2.1).
+
+### 0.3 Gaia DR4 and the new cross-match
+
+Every MSA product before v7.2 is keyed on the **Gaia DR3 `source_id`**: the split (`msa-split-v1`
+hashes it), the label master, `photometry_v1a` and the XP tree. DR4 (2,000,033,276 sources, epoch
+J2017.5, XP for all sources) brings new ids. v7.2 bridges them with
+`/arc/projects/hats/gaia/dr4_dr3_neighbourhood` (data.md §3.8, `data/gaia_dr4.py`): of 17,461,049
+labelled DR3 stars, 17,379,543 have a DR4 counterpart, 30 through a DR3 source split in DR4, none
+through a merge. The bridge is cheap for labelled stars.
+
+The user is building a **Gaia DR4-anchored cross-match with xmatcher** (`ray-anchor` engine on the
+CANFAR Ray cluster, one row per DR4 source, every survey matched by position). It should replace
+both `photometry_v1a` and the never-launched DR3 `gaia-master-full` (§3.1) as the input of layers 1
+and 2. It also fixes the 2MASS keying problem (§7.3), because the match is positional.
+
+Plan once it lands (output location to be given by the user; MSA copies go under
+`/arc/projects/astroai/msa`):
+1. Validate it: one row per DR4 source (`xmatcher/scripts/validate_anchor_output.py --expected-rows
+   2000033276`), match-quality columns per survey, separations, `n_within`.
+2. Write the P2 input contract (`docs/programme/input-contract.md`) on its column names, with the
+   HATS-audit cleaning rules (§7.3).
+3. Extend the split to DR4 (decision below): a DR4 source with a DR3 counterpart keeps that star's
+   role; a DR4-only source is hashed by its DR4 id. TEST stays label-fresh.
+4. Re-run E(B−V) v7.2 on it: the fit already reads DR4; only the survey-photometry reader changes.
+5. Train v11 on it (one ~20 h pass), then fine-tune (P5), heads (P6), QA (P7), catalogue (P8).
+
+Until then, the useful work is v11 code that does not depend on the inputs: mixing token buckets
+within a step (the loader still runs long photometry-only stretches) and the fine-tune (P5).
+
+### 0.4 Decisions for the user
+
+1. **DR4 split rule** (step 3 above), or keep DR3 ids as the key and carry DR4 ids alongside.
+2. **Where the DR4 cross-match lives** and which surveys and columns it carries.
+3. **Whether to run one v11 pass on the DR3 inputs now** as a baseline (~20 h on one slice), or wait
+   for the DR4 cross-match. Recommended: wait; the inputs change.
+4. Still open from 24 Nov (§8.1): age gauge, globular-cluster members, the age C0c fits.
 
 ---
 
@@ -69,6 +141,10 @@ re-checked. Companion documents, all in `docs/programme/`:
 - **Shared checkout.** Several agents may work in `/home/user/masked-stellar-autoencoder` at once.
   If it has someone else's uncommitted edits or unpushed commits, work in a separate clone of
   `origin/main` (a sparse clone in the scratchpad is enough for docs) and push from there.
+- **9 Dec:** all work is on `main` in the four repositories; merged `wip/*` branches are deleted.
+  Kept because they hold work not in `main`: MSA `codex/cloud-resume-20261109` (465 commits of
+  10 Nov, superseded), torchregress `eval/defensive` (1 commit), torchsky `wip/jolly-fermat-l9b24b`
+  and `claude/project-thread-morimi` (other sessions). The two paragraphs below are the 24 Nov state.
 - **Sibling state at handoff (check before relying on it).** The local `torchregress`, `torchsky` and
   `uspm` checkouts are on `wip/intelligent-babbage-778ino`, not `main`. MSA pins
   `torchregress @ git+https://github.com/sfabbro/torchregress.git@edab00440c8a…` (`pyproject.toml`),
@@ -184,7 +260,8 @@ All paths on ARC unless stated. `runs/` = `/arc/projects/astroai/msa/runs/`.
 | Gaia-anchored master: full | `/arc/projects/astroai/msa/xmatcher/gaia_master.hats` (launcher step `gaia-master-full`, run `gaia_master_full_v1`) | **not launched**: waits for the PS1 OTMO rebuild; the DES rebuild renamed its collection to `y6_gold_rawrap`, which breaks xmatcher's `des_y6_gold` pin (the user is reviewing xmatcher for Pensus) |
 | Corrected Gaia FGK benchmarks (GBS v3) | `/arc/projects/astroai/msa/catalogues/gaia_fgk_benchmarks_v3_dr3ids.parquet` (+ `.json`) | exact DR3 ids for 192 of 192 stored ids; the original `k-pop/catalogues/gaia_fgk_benchmarks.parquet` has float-rounded ids and is refused by the loader |
 | Current training table (v10 lineage, to be retired) | `runs/multisurvey_table_20261117_v5/` (`finetune.fits`, `records.npz`, `unlabelled.npz`) | 5,872,237 labelled XP stars (8M cap; 2,128,095 labelled no-XP stars dropped); seeded row split 4,697,789 / 786,880 / 387,568 |
-| Reddening labels | `runs/reddening_labels_20261118_v6/` (`v5_reddening.npz`: `ebv_star`, `e_ebv_star`) | 4,253,330 labelled rows of v5 |
+| **Reddening labels v7.2** (current) | `runs/reddening_labels_20261208_v7p2/` (`ebv_labels.parquet`, `model.npz`, `report.md`, `qa.json`, `fit_diagnostics.json`) | 16,961,193 stars keyed by DR4 `source_id` with `dr3_source_id`; CSFD maps in `catalogues/csfd/`. Earlier: `reddening_labels_20261201_v7`, `_20261203_v7p1` |
+| Reddening labels v6 (superseded) | `runs/reddening_labels_20261118_v6/` (`v5_reddening.npz`: `ebv_star`, `e_ebv_star`) | 4,253,330 labelled rows of v5; BP−RP only |
 | Covariance sidecar | `runs/covariance_sidecar_20261120/sidecar_table.h5` | per-row XP and astrometric covariances, L21 parallax zero point |
 | Frozen [Fe/H] core (v5 rows) | `runs/rescore_20261119/rows.npy`, `rows_split.npz` | 39,073 rows, 7,740 held out |
 | Co-natal QA inputs | `runs/consistency_table_20261118/` (1,209,544 stars), `runs/binary_pool_20261120_pairs/pool.npz`, `/arc/projects/astroai/msa/analysis/consistency/` | |
@@ -210,6 +287,8 @@ From `STEPS` in `scripts/launch_master_label_training_chain.py`:
 | F2 XP forward model | `xp_forward_model_20261122`, `xp_forward_{diagnose,infer,scan}_20261122` | `ms-xp-forward-*` | not competitive |
 | QA of the v10 chain | `qa_v10_20261124` (`out/`, `inputs/run_eval.sh`), `qa_v10_20261124_stage` | `qa-v10-stage` | repo copy `docs/qa-v10-20261124/` |
 | v11 GPU pilot | `pretrain_v11_pilot_20261124/{l32,l16}` | `v11-pilot` | `metrics.jsonl`, `checkpoints/` |
+| v11 40 GB re-pilot | `pretrain_v11_pilot_40gb_20261203/{ckpt,nockpt}` | `v11-pilot-40gb` | `metrics.jsonl`; §0.2 |
+| E(B−V) labels v7 / v7.1 / v7.2 | `reddening_labels_20261201_v7`, `_20261203_v7p1`, `_20261208_v7p2` | `ebv-labels-v7`, `-v7p1`, `-v7p2` | `ebv_labels.parquet`, `report.md` |
 | Split freeze | `msa_split_v1` | `msa-split-v1` (no `--force`: cannot overwrite) | `manifest.json` |
 | v1a photometry | `photometry_v1a_20261124` (work), `msa_tables_v2/photometry_v1a` (output) | `photometry-v1a` | `manifest.json`, `validation.json` |
 | Gaia master pilots / estimate / full | `gaia_master_pilot_20261124{,_v2,_v3}`, `gaia_master_estimate_20261124`, `gaia_master_full_v1` | `gaia-master-pilot`, `-pilot-v3`, `-estimate`, `-full` | `pilot_summary.{json,md}` |
@@ -585,7 +664,8 @@ No product passes all of its own acceptance rules. Numbers: `docs/qa-v10-2026112
 | S3 v2.1 gmix | NLL −2.282; parallax coverage 0.721 (fails 4 G, 4 S/N bins); E(B−V) +0.001 / 0.031, **68 % coverage 0.899** (fails every G bin); fitted λ 1.39–1.46 (one member 3.20), ε 0.082–0.088 (one 0.026) | E(B−V) intervals fail |
 | F2 XP forward model | held-out Teff NMAD 231 K, 68 % coverage 0.18; MP [Fe/H] bias +0.55 to +1.27 | fails; parked |
 | Ages C0b/C0c | leave-one-catalogue-out bias ≤ 0.03 dex in class `all` except APOKASC-2 (+0.034, n = 45); arbitration (gauge A): EB +0.077 ± 0.017, LDB −0.157 ± 0.055, WD+MS −0.008 ± 0.111; GC benchmarks: 0 records; no per-star head | consensus only; gauge open |
-| v11 encoder | pilot only (§5.1) | not trained |
+| **E(B−V) labels v7.2** (training labels, not a model output) | 17.0M stars; held-out low-dust pull median +0.01, NMAD 1.09; scatter vs CSFD 0.0200 mag (BP−RP alone 0.0234); blended stars (f₃ 0.1–1) pull +0.19 / 1.21; wide-binary pairs NMAD 1.11 (< 2″: 0.35; 4–8″: 1.39); 20 % of stars have one colour rejected (W1, RP, SkyMapper r, SDSS g most often); E/map 0.80 at map 0.3–1 and 0.43 above 1 | adopted; rejection rate and the high-dust ratio open |
+| v11 encoder | pilots only (§5.1, §0.2) | not trained |
 
 ### 7.2 Data products
 
@@ -650,7 +730,7 @@ No product passes all of its own acceptance rules. Numbers: `docs/qa-v10-2026112
 | P1 master | pilots done; `gaia-master-full` ready | launch when PS1 OTMO is rebuilt and xmatcher's pins resolve (DES `y6_gold_rawrap`); validate with xmatcher's `validate_anchor_output.py --expected-rows 1811709771` |
 | P2 input contract | `v11/contract.yaml` draft exists; `docs/programme/input-contract.md` not written | write it; apply the HATS-audit cleaning rules (LS one release per object, HSC `deblend_nChild == 0` + flux calibration, Euclid flags, S-PLUS field twins, VISTA sentinels, GALEX zero points); xmatcher entries for ATLAS and CFIS, VHS Y and VVVX Z/Y; check J-PLUS array order; final quality rules and bright limits |
 | P3 tables | REC input `photometry_v1a` **done**; labelled tables not built | build labelled FIT/DEV/CAL/TEST from all 19.2M master stars (no cap, X/P/G classes, records for the maps) |
-| P4 v11 pretraining | implemented, piloted | bucket mixing + profiling + allocator setting, re-pilot, then the full REC pass on the GPU the user chooses |
+| P4 v11 pretraining | implemented; 40 GB re-pilot done 9 Dec (checkpointing off, allocator flag set) | bucket mixing, a full-run launcher step, then the full REC pass on the DR4 cross-match (§0.3) |
 | P5 v11 fine-tune | not built | implement (§5.2) |
 | P6 heads | v10 heads only | S1/S2/S3/age head on v11 z, FIT training, CAL calibration; S3 on all FIT parallaxes (no labels needed); fix E(B−V) intervals (first measure coverage with the parallax included, else per-G conformal recalibration) |
 | P7 QA | evaluator exists; v10 report done | run on v11 products per input class X/P/G; add the missing competitors; score GBS on unseen stars only |
@@ -667,9 +747,8 @@ Ordered next actions:
 
 ### 8.1 Decisions waiting on the user
 
-1. **GPU resources for v11 pretraining:** full H100 or a larger MIG profile (≈ 10–20 h per REC pass),
-   data parallelism across slices (to be implemented), or one 1g.12gb slice (≈ 71 h in resumable
-   segments).
+1. ~~GPU resources for v11 pretraining~~: the 40 GB slices (MIG 3g.47gb) give ≈ 20 h per REC pass
+   (§0.2).
 2. **Full cross-match timing:** wait for the PS1 OTMO rebuild and the xmatcher pin fixes (recommended:
    one 3–5 h run with every survey; adding an input later reruns everything), or run now without PS1,
    DES, DELVE and UHS.
@@ -677,8 +756,7 @@ Ordered next actions:
    QA has no fixed gauge pass mark by the user's choice).
 4. **Globular clusters:** keep VB21 members reserved, or release them to the group rule (a major split
    version; frees a few thousand labelled giants between [Fe/H] −1 and −2.3, data.md §3.5).
-5. **Branch clean-up:** merge torchregress `wip/intelligent-babbage-778ino` (holds the MSA pin
-   `edab004`) into `main` before deleting it; delete the other `wip` branches in the GitHub UI.
+5. ~~Branch clean-up~~: done 9 Dec (§2.1); the torchregress pin `edab004` is on its `main`.
 6. **Stray local `/arc`:** `rmdir -p /arc/projects/astroai/msa/runs` if agreed.
 7. **Age C0c work:** copy the local-only fits to ARC (e.g. `analysis/age_consensus_c0c/`) or accept
    regenerating them.

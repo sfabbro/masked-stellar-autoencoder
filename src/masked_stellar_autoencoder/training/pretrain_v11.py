@@ -15,7 +15,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+
+# The 40 GB pilot held up to 43.7 GB for 29 GB allocated, with failed-then-retried
+# allocations; expandable segments close that gap. Set before CUDA initialises.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 from masked_stellar_autoencoder.v11.config import load_config
 

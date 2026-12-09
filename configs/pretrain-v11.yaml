@@ -5,7 +5,9 @@
 # Sized for the 40 GB CANFAR GPU slices (Dec 2026; H100 MIG 3g.40gb assumed): --estimate
 # --gpu-memory-gb 40 gives, with gradient checkpointing, at most 26.4k XP rows and 69k
 # photometry-only rows per micro-batch (7.1k / 8.5k without it). The 40 GB re-pilot
-# (configs/pretrain-v11-pilot-40gb{,-nockpt}.yaml) decides checkpointing on or off.
+# (pretrain_v11_pilot_40gb_20261203, H100 MIG 3g.47gb, 1000 steps each) chose
+# checkpointing OFF: 22.0k vs 19.9k rows/s, peak 21.7 vs 29.1 GB, no allocator retries
+# (4 with it on); one REC pass about 20 h on one slice (22.5 h with checkpointing).
 #
 # Trees: the Gaia DR3 HATS anchor, the XP continuous tree and the Gaia-keyed survey
 # photometry in the Gaia layout built by scripts/build_photometry_v1a.py (complete
@@ -38,8 +40,8 @@ data:
   interleave_partitions: 4
   read_batch_rows: 16384
   shuffle_buffer_rows: 65536
-  tokens_per_microbatch: 2097152  # ~13k XP rows (bucket 160): half the 40 GB checkpointed limit
-  max_rows_per_microbatch: 32768  # = batch_rows: a photometry-only step is one micro-batch
+  tokens_per_microbatch: 655360  # ~4.1k XP rows (bucket 160); the 40 GB pilot without checkpointing
+  max_rows_per_microbatch: 6144  # 6 micro-batches per photometry-only step; peak 21.7 GB
   bucket_edges: [16, 32, 64, 128, 160, 224]
   scalers:
     fit_rows: 1000000
@@ -68,7 +70,7 @@ model:
   band_frequencies: 16
   decoder_hidden: 512
   decoder_layers: 2
-  gradient_checkpointing: true
+  gradient_checkpointing: false  # 40 GB pilot: ~9% faster per step, 7 GB less
 
 loss:
   nu: 5.0
