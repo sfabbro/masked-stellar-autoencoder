@@ -55,8 +55,9 @@ every Gaia star.
   of 29.1 GB and had no allocator retries. `configs/pretrain-v11.yaml` now uses it (655,360 tokens,
   6,144 rows per micro-batch) and `pretrain_v11` sets `expandable_segments:True`. One REC pass
   (1.36 billion presentations) ≈ 20 h on one H100 MIG 3g.47gb slice, against 71 h on a 1g slice.
-- **Branches:** everything is on `main`; the `wip/*` branches whose work is in `main` are deleted in
-  all four repositories (§2.1).
+- **Branches:** everything is on `main` in all four repositories. The merged `wip/*` branches still
+  exist on GitHub because the session's proxy refuses branch deletion; delete them in the GitHub UI
+  (list in §2.1).
 
 ### 0.3 Gaia DR4 and the new cross-match
 
@@ -141,8 +142,10 @@ within a step (the loader still runs long photometry-only stretches) and the fin
 - **Shared checkout.** Several agents may work in `/home/user/masked-stellar-autoencoder` at once.
   If it has someone else's uncommitted edits or unpushed commits, work in a separate clone of
   `origin/main` (a sparse clone in the scratchpad is enough for docs) and push from there.
-- **9 Dec:** all work is on `main` in the four repositories; merged `wip/*` branches are deleted.
-  Kept because they hold work not in `main`: MSA `codex/cloud-resume-20261109` (465 commits of
+- **9 Dec:** all work is on `main` in the four repositories. To delete in the GitHub UI (fully
+  merged into `main`; the session proxy refuses deletions): MSA `wip/optimistic-sagan-a49xhn` and
+  `wip/intelligent-babbage-778ino`; torchregress, torchsky and xmatcher `wip/optimistic-sagan-a49xhn`.
+  Check before deleting, because they hold work not in `main`: MSA `codex/cloud-resume-20261109` (465 commits of
   10 Nov, superseded), torchregress `eval/defensive` (1 commit), torchsky `wip/jolly-fermat-l9b24b`
   and `claude/project-thread-morimi` (other sessions). The two paragraphs below are the 24 Nov state.
 - **Sibling state at handoff (check before relying on it).** The local `torchregress`, `torchsky` and
@@ -756,7 +759,8 @@ Ordered next actions:
    QA has no fixed gauge pass mark by the user's choice).
 4. **Globular clusters:** keep VB21 members reserved, or release them to the group rule (a major split
    version; frees a few thousand labelled giants between [Fe/H] −1 and −2.3, data.md §3.5).
-5. ~~Branch clean-up~~: done 9 Dec (§2.1); the torchregress pin `edab004` is on its `main`.
+5. **Branch clean-up:** work merged 9 Dec; delete the merged branches listed in §2.1 in the GitHub
+   UI. The torchregress pin `edab004` is on its `main`.
 6. **Stray local `/arc`:** `rmdir -p /arc/projects/astroai/msa/runs` if agreed.
 7. **Age C0c work:** copy the local-only fits to ARC (e.g. `analysis/age_consensus_c0c/`) or accept
    regenerating them.
