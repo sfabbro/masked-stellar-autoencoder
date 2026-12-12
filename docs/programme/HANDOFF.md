@@ -68,18 +68,20 @@ J2017.5, XP for all sources) brings new ids. v7.2 bridges them with
 labelled DR3 stars, 17,379,543 have a DR4 counterpart, 30 through a DR3 source split in DR4, none
 through a merge. The bridge is cheap for labelled stars.
 
-The user is building a **Gaia DR4-anchored cross-match with xmatcher** (`ray-anchor` engine on the
-CANFAR Ray cluster, one row per DR4 source, every survey matched by position). It should replace
-both `photometry_v1a` and the never-launched DR3 `gaia-master-full` (§3.1) as the input of layers 1
-and 2. It also fixes the 2MASS keying problem (§7.3), because the match is positional.
+The user is building the **Pensus cross-match** (the large multi-survey cross-match, Gaia DR4
+included). It should replace both `photometry_v1a` and the never-launched DR3 `gaia-master-full`
+(§3.1) as the input of layers 1 and 2, and it fixes the 2MASS keying problem (§7.3), because the
+match is positional. Not done on 12 Dec (`/arc/projects/hats/pensus/` holds only `docs/` and an
+empty `sidecars/`).
 
 **User, 9 Dec:** the cross-match is built by Pensus and will appear under `/arc/projects/hats`
 in a few days. That tree is read-only for MSA (§2.4): read it in place, write nothing there.
 MSA waits for it; no v11 pass on the DR3 inputs.
 
 Plan once it lands:
-1. Validate it: one row per DR4 source (`xmatcher/scripts/validate_anchor_output.py --expected-rows
-   2000033276`), match-quality columns per survey, separations, `n_within`.
+1. Validate it: how its objects key to Gaia DR4 (and DR3) ids, coverage of the 2,000,033,276 DR4
+   sources, match-quality columns per survey; Pensus objects without Gaia take the
+   `pensus:<survey>:<native_id>` split key (data.md §3.3).
 2. Write the P2 input contract (`docs/programme/input-contract.md`) on its column names, with the
    HATS-audit cleaning rules (§7.3).
 3. Extend the split to DR4 (agreed 9 Dec; data.md §3.8; implemented as
@@ -95,7 +97,7 @@ within a step (the loader still runs long photometry-only stretches) and the fin
 
 ### 0.4 Decisions
 
-Taken 9 Dec: the DR4 split rule above; wait for the DR4 cross-match (Pensus, `/arc/projects/hats`)
+Taken 9 Dec: the DR4 split rule above; wait for the Pensus cross-match (`/arc/projects/hats`)
 before any v11 pass.
 
 Still open from 24 Nov (§8.1): age gauge, globular-cluster members, the age C0c fits. To check when
