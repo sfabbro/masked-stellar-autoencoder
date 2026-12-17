@@ -95,6 +95,38 @@ Plan once it lands:
 Until then, the useful work is v11 code that does not depend on the inputs: mixing token buckets
 within a step (the loader still runs long photometry-only stretches) and the fine-tune (P5).
 
+### 0.3b Published label catalogues and the 2026 literature (17 Dec)
+
+- **Originals, then ready copies.** `configs/label-catalogues.yaml` lists 40 published catalogues
+  (reference, licence, where the files are, and the mapping to our columns);
+  `scripts/label_catalogues.py fetch|prepare` (code: `data/label_catalogues.py`) copies them unchanged
+  into `/arc/projects/astroai/msa/catalogues/labels/<name>/original`, each file checked against the
+  archive's size and MD5 (`files.json`, `provenance.json`), then writes `ready/part-*.parquet`
+  (`source_id`, `gaia_release`, labels with `e_*` and the 16/84 percentiles, `native_*` flags).
+  Covered: Gaia DR4 `ap_rvs`, `ap_chem` (21 abundance ratios), `ap_xp`, `ap_hot`, `ap_emission`,
+  rotation periods, LMC/SMC members, extinction maps and DIBs (the DR4 tables already in
+  `/arc/projects/hats/gaia/dr4*` are read in place); Gaia DR3 golden samples; Andrae 2023, SHBoost,
+  Zhang+Green+Rix 2023 (and covariances, and the R(V) re-run), Ye 2025, Gaia Net, Fallows & Sanders,
+  AspGap, Hattori, Ardern-Arentsen, Kane, Almannaei, Srivastava, Shi+Huang, Verberne XP RVs,
+  XPOB3; SoS I and II; Bailer-Jones 2021; StarHorse 2021 and the spectroscopic StarHorse with ages;
+  Edenhofer 2024 and Bayestar19; and the 2026 sets All The Stars, Rix OB stars, Shen+Speagle+Ho,
+  Willett seismic ages and Pristine DR2. Ready mappings exist where the column names were read
+  (16 entries); the others get theirs once the files are on ARC.
+- **Not available:** Survey of Surveys DR3 (Avdeeva+ 2026) is announced but not downloadable; the
+  AIP files (SHBoost, StarHorse) are served on port 9000, which only the CANFAR job can reach.
+- **Launcher steps:** `label-catalogues-tier1` (35 entries up to 36 GB, about 235 GB). The large entries
+  (DR4 `ap_xp` 298 GB, StarHorse 2021 115 GB, Bailer-Jones 54 GB, Hattori 42 GB, Zhang & Green 2024
+  38 GB) wait for the astroai space question (17 Dec: the ARC node says 17.95 of 33 TB used; the
+  user saw 1.5 TB free).
+- **2026 literature:** `docs/programme/labels-literature-2026.md`. The closest competitor is
+  **All The Stars** (Ji, Chandra, Casey, Rix et al., Zenodo, 10 Dec 2026): Teff, log g, [M/H] for
+  300M DR4 stars with G < 18, plus [α/M], [C/M], [N/M] for FGKM stars, from DR4 XP and trained on
+  nearly our label set (with H3, which we lack). New label sets: SoS DR3 (when released), Gaia DR4
+  GSP-Spec abundances and RVs, SDSS DR20 VACs (BOSS-CLAM, MINESweeper), Rix+ OB stars,
+  Shen+Speagle+Ho abundances, Willett and Sreenivas seismic ages, Gaia DR4 and TESS rotation
+  periods, GBS v3 abundances. Almost all are keyed on DR3 ids: they reach DR4 through
+  `dr4_dr3_neighbourhood` as the E(B−V) labels do.
+
 ### 0.4 Decisions
 
 Taken 9 Dec: the DR4 split rule above; wait for the Pensus cross-match (`/arc/projects/hats`)
@@ -278,6 +310,7 @@ All paths on ARC unless stated. `runs/` = `/arc/projects/astroai/msa/runs/`.
 | Co-natal QA inputs | `runs/consistency_table_20261118/` (1,209,544 stars), `runs/binary_pool_20261120_pairs/pool.npz`, `/arc/projects/astroai/msa/analysis/consistency/` | |
 | Age inputs | `/arc/projects/astroai/msa/analysis/age_audit_20261122/` (records, 8.05M), `/arc/projects/astroai/msa/analysis/age_labels_20261122/` (clusters, pairs, WD, rotation, lithium) | |
 | July pretraining | `/arc/projects/astroai/msa/pretrain/checkpoints/msa_pretrain_checkpoint_26.pth`; input `/arc/projects/k-pop/catalogues/andrae2023/sslset-realmags-full-052725.h5` | the only surviving pre-v11 encoder |
+| **Published label catalogues** | `/arc/projects/astroai/msa/catalogues/labels/<name>/` (`original/`, `files.json`, `provenance.json`, `ready/`) | registry `configs/label-catalogues.yaml`; tier 1 fetched by `label-catalogues-tier1` (§0.3b) |
 | Survey matches keyed by Gaia id | `/arc/projects/k-pop/catalogues/adql_matches/` | PS1, SDSS, CatWISE pass the pairing test; **`twomass.fits` is mis-keyed: never use it** |
 
 ### 3.2 Models and runs (v10 lineage and after)

@@ -1,0 +1,640 @@
+# Published stellar-label catalogues: where the originals are, and how we map them.
+#
+# Driver: scripts/label_catalogues.py (list | fetch | prepare); code and the
+# on-disk layout: src/masked_stellar_autoencoder/data/label_catalogues.py.
+# Originals land unchanged in /arc/projects/astroai/msa/catalogues/labels/<name>/original,
+# checked against the archive's published sizes and MD5s.
+#
+# source.kind:
+#   gaia_cdn  Gaia bulk download; files from the directory's _MD5SUM.txt
+#   zenodo    a Zenodo record; files and MD5s from its API
+#   cds       a CDS/VizieR catalogue directory (ReadMe + data)
+#   urls      an explicit list (url, optional path/size/md5)
+# include/exclude: optional glob filters on the published relative paths.
+#
+# ready: how `prepare` maps the original to our columns (see module docstring).
+#   labels: {std: native} or {std: {value, p16, p84 | sigma, scale}}
+#   label_patterns: one template for many labels; "{n}" is the native stem
+#   keep: native columns copied as native_<name> (flags, line counts, ...)
+#
+# Gaia DR4 conventions (Gaia DR4 documentation, chapter on astrophysical
+# parameters): *_lower / *_upper are the 16th / 84th percentiles; GSP-Spec
+# "_calib" values carry the DPAC calibration of logg, [M/H], [alpha/Fe] and the
+# per-element ratios and are the ones to use; FLAME ages are in Gyr.
+
+defaults:
+  root: /arc/projects/astroai/msa/catalogues/labels
+
+# Gaia DR4 tables already in the community HATS tree are read in place and
+# never copied (AGENTS.md: /arc/projects/hats is read-only for us).
+read_in_place:
+  gaia_dr4_source:
+    path: /arc/projects/hats/gaia/dr4
+    labels: [radial_velocity, radial_velocity_error, vbroad, vbroad_error, teff, logg, mh,
+             ag, ebpminrp, distance_gspphot, ap_origin, extinction_origin,
+             "classprob_dsc_combmod_*"]
+  gaia_dr4_all_source_rvs:
+    path: /arc/projects/hats/gaia/dr4_all_source_rvs
+    labels: [radial_velocity, radial_velocity_error, vbroad, vbroad_error]
+  gaia_dr4_nss_masses:
+    path: /arc/projects/hats/gaia/dr4_nss_masses
+    labels: [binary masses]
+  gaia_dr4_nss_two_body_orbit:
+    path: /arc/projects/hats/gaia/dr4_nss_two_body_orbit
+    labels: [orbits, mass functions]
+  gaia_dr4_vari_summary:
+    path: /arc/projects/hats/gaia/dr4_vari_summary
+    labels: [variability flags]
+  gaia_dr4_dr3_neighbourhood:
+    path: /arc/projects/hats/gaia/dr4_dr3_neighbourhood
+    labels: [DR3 to DR4 identifiers; used by msa_split.dr4_partition]
+
+catalogues:
+
+  # --- Gaia DR4 astrophysical parameters not in the HATS tree ----------------
+
+  gaia_dr4_ap_rvs:
+    title: Gaia DR4 GSP-Spec (RVS) parameters and FLAME-spec masses and ages
+    reference: Gaia Collaboration 2026, Gaia DR4 (astrophysical_parameters_rvs)
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: gaia_dr4
+    labels: [teff, logg, m_h, alpha_fe, fe_h, mass, age, radius, lum]
+    size_gb: 9.8
+    source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/ApRvs}
+    ready:
+      format: parquet
+      glob: ["data/**/*.parquet"]
+      id: {column: source_id, release: dr4}
+      label_patterns:
+        - names: {teff: teff, logg: logg, m_h: mh, alpha_fe: alphafe}
+          value: "{n}_gspspec_calib"
+          p16: "{n}_gspspec_lower_calib"
+          p84: "{n}_gspspec_upper_calib"
+        - names: {fe_h: feh}
+          value: "{n}_gspspec"
+          p16: "{n}_gspspec_lower"
+          p84: "{n}_gspspec_upper"
+        - names: {mass: mass, age: age, radius: radius, lum: lum}
+          value: "{n}_flame_spec"
+          p16: "{n}_flame_spec_lower"
+          p84: "{n}_flame_spec_upper"
+      keep: [flags_gspspec, logchisq_gspspec, flags_flame_spec, evolstage_flame_spec]
+
+  gaia_dr4_ap_chem:
+    title: Gaia DR4 GSP-Spec chemical abundances (21 ratios)
+    reference: Gaia Collaboration 2026, Gaia DR4 (astrophysical_parameters_chem)
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: gaia_dr4
+    labels: [x_fe for Al Ca Ce Cl Cr FeII K Mg Na Nd N Ni P S Si Sm Sr Ti Zr Hf; fe_m]
+    size_gb: 1.6
+    source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/ApChem}
+    ready:
+      format: parquet
+      glob: ["data/**/*.parquet"]
+      id: {column: source_id, release: dr4}
+      label_patterns:
+        - names: {al_fe: alfe, ca_fe: cafe, ce_fe: cefe, cl_fe: clfe, cr_fe: crfe,
+                  feii_m: feiim, fe_m: fem, hf_fe: hffe, k_fe: kfe, mg_fe: mgfe,
+                  na_fe: nafe, nd_fe: ndfe, n_fe: nfe, ni_fe: nife, p_fe: pfe,
+                  s_fe: sfe, si_fe: sife, sm_fe: smfe, sr_fe: srfe, ti_fe: tife,
+                  zr_fe: zrfe}
+          value: "{n}_gspspec_calib"
+          p16: "{n}_gspspec_calib_lower"
+          p84: "{n}_gspspec_calib_upper"
+      keep: [mgfe_gspspec_nlines, mgfe_gspspec_ulim, cafe_gspspec_nlines, cafe_gspspec_ulim,
+             sife_gspspec_nlines, sife_gspspec_ulim, fem_gspspec_nlines, fem_gspspec_ulim]
+
+  gaia_dr4_ap_xp:
+    title: Gaia DR4 XP parameters (GSP-Phot, FLAME, ESP-UCD, ESP-ELS)
+    reference: Gaia Collaboration 2026, Gaia DR4 (astrophysical_parameters_xp)
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: gaia_dr4
+    labels: [teff, logg, m_h, fe_h, dist, a0, ag, ebv, radius, mass, age, lum]
+    size_gb: 298
+    source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/ApXp}
+    ready:
+      format: parquet
+      glob: ["data/**/*.parquet"]
+      id: {column: source_id, release: dr4}
+      label_patterns:
+        - names: {teff: teff, logg: logg, m_h: mh, fe_h: feh, dist: distance, a0: azero,
+                  ag: ag, ebv: ebminv, radius_gspphot: radius, mass_gspphot: mass,
+                  age_gspphot: age}
+          value: "{n}_gspphot"
+          p16: "{n}_gspphot_lower"
+          p84: "{n}_gspphot_upper"
+        - names: {radius: radius, lum: lum, mass: mass, age: age}
+          value: "{n}_flame"
+          p16: "{n}_flame_lower"
+          p84: "{n}_flame_upper"
+      labels:
+        teff_ucd: {value: teff_espucd, sigma: teff_espucd_uncertainty}
+      keep: [libname_gspphot, flags_flame, evolstage_flame, flags_espucd, spectraltype_espels]
+
+  gaia_dr4_ap_hot:
+    title: Gaia DR4 ESP-HS hot-star parameters
+    reference: Gaia Collaboration 2026, Gaia DR4 (astrophysical_parameters_hot)
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: gaia_dr4
+    labels: [teff, logg, fe_h, vsini, a0, ag, ebv]
+    size_gb: 1.1
+    source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/ApHot}
+    ready:
+      format: parquet
+      glob: ["data/**/*.parquet"]
+      id: {column: source_id, release: dr4}
+      label_patterns:
+        - names: {teff: teff, logg: logg, fe_h: feh, vsini: vsini, a0: azero, ag: ag,
+                  ebv: ebminv}
+          value: "{n}_esphs"
+          sigma: "{n}_esphs_uncertainty"
+      keep: [flags_esphs, processmode_esphs]
+
+  gaia_dr4_ap_emission:
+    title: Gaia DR4 ESP-ELS emission-line classes and chromospheric activity
+    reference: Gaia Collaboration 2026, Gaia DR4 (astrophysical_parameters_emission)
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: gaia_dr4
+    labels: [activity index, emission-line class probabilities]
+    size_gb: 4.5
+    source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/ApEmission}
+
+  gaia_dr4_vari_rotation_modulation:
+    title: Gaia DR4 rotation periods of spotted stars
+    reference: Gaia Collaboration 2026, Gaia DR4 (vari_rotation_modulation)
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: gaia_dr4
+    labels: [prot]
+    size_gb: 29
+    source: {kind: gaia_cdn, prefix: Gaia/gdr4/Variability/VariRotationModulation}
+    ready:
+      format: parquet
+      glob: ["data/**/*.parquet"]
+      id: {column: source_id, release: dr4}
+      labels:
+        prot: {value: best_rotation_period, sigma: best_rotation_period_error}
+      keep: [best_rotation_period_fap, num_valid_segments, max_activity_index_g]
+
+  gaia_dr4_lmc_smc_members:
+    title: Gaia DR4 Magellanic Cloud members
+    reference: Gaia Collaboration 2026, Gaia DR4 performance verification (lmc_smc_members)
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: gaia_dr4
+    labels: [membership probability]
+    size_gb: 4.1
+    source: {kind: gaia_cdn, prefix: Gaia/gdr4/Performance_verification/LmcSmcMembers}
+
+  gaia_dr4_total_galactic_extinction_map:
+    title: Gaia DR4 total Galactic extinction map (HEALPix, all levels)
+    reference: Gaia Collaboration 2026, Gaia DR4 (total_galactic_extinction_map)
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: healpix
+    labels: [a0 (map)]
+    size_gb: 0.31
+    source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/TotalGalacticExtinctionMap}
+
+  gaia_dr4_total_galactic_extinction_map_opt:
+    title: Gaia DR4 total Galactic extinction map (optimum HEALPix level)
+    reference: Gaia Collaboration 2026, Gaia DR4 (total_galactic_extinction_map_opt)
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: healpix
+    labels: [a0 (map)]
+    size_gb: 0.025
+    source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/TotalGalacticExtinctionMapOpt}
+
+  gaia_dr4_interstellar_medium_params:
+    title: Gaia DR4 diffuse interstellar bands (862.1, 864.8 nm) per HEALPix and distance
+    reference: Gaia Collaboration 2026, Gaia DR4 (interstellar_medium_params)
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: healpix
+    labels: [DIB equivalent widths]
+    size_gb: 0.17
+    source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/InterstellarMediumParams}
+
+  # --- Gaia DR3 performance-verification samples ------------------------------
+
+  gaia_dr3_gold_samples:
+    title: Gaia DR3 golden samples (FGKM, OBA, UCD, carbon, solar analogues, SPSS)
+    reference: Gaia Collaboration, Creevey et al. 2023, A&A 674, A39
+    licence: https://www.cosmos.esa.int/web/gaia-users/license
+    keyed_on: gaia_dr3
+    labels: [teff, logg, m_h, alpha_fe, mass, age, radius, lum]
+    size_gb: 0.18
+    source:
+      kind: urls
+      files:
+        - {path: GoldSampleFgkmStars.csv.gz, size: 155812550, md5: 4432ce7a93ac8b77885636e0dba789f9,
+           url: "https://cdn.gea.esac.esa.int/Gaia/gdr3/Performance_verification/gold_sample_fgkm_stars/GoldSampleFgkmStars.csv.gz"}
+        - {path: GoldSampleObaStars.csv.gz, size: 23508312, md5: cb3d4e1a71d43e3fd290b068f9c3d9e6,
+           url: "https://cdn.gea.esac.esa.int/Gaia/gdr3/Performance_verification/gold_sample_oba_stars/GoldSampleObaStars.csv.gz"}
+        - {path: GoldSampleUcd.csv.gz, size: 793131, md5: 40e41c08de8e7a050d1478538ed59afc,
+           url: "https://cdn.gea.esac.esa.int/Gaia/gdr3/Performance_verification/gold_sample_ucd/GoldSampleUcd.csv.gz"}
+        - {path: GoldSampleCarbonStars.csv.gz, size: 144146, md5: f28b144940f0c8e93913892dd0428f06,
+           url: "https://cdn.gea.esac.esa.int/Gaia/gdr3/Performance_verification/gold_sample_carbon_stars/GoldSampleCarbonStars.csv.gz"}
+        - {path: GoldSampleSolarAnalogues.csv.gz, size: 54853, md5: fd0188798be0871a2f918e7aaa208494,
+           url: "https://cdn.gea.esac.esa.int/Gaia/gdr3/Performance_verification/gold_sample_solar_analogues/GoldSampleSolarAnalogues.csv.gz"}
+        - {path: GoldSampleSpss.csv.gz, size: 9126, md5: e988c4a42e953bf1071b632668aba3b4,
+           url: "https://cdn.gea.esac.esa.int/Gaia/gdr3/Performance_verification/gold_sample_spss/GoldSampleSpss.csv.gz"}
+    ready:
+      format: csv
+      glob: [GoldSampleFgkmStars.csv.gz]
+      id: {column: source_id, release: dr3}
+      labels:
+        teff: teff_gspphot
+        logg: logg_gspphot
+        m_h: mh_gspphot
+        alpha_fe: alphafe_gspspec
+        mass: mass_flame
+        age: age_flame
+        radius: radius_flame
+        lum: lum_flame
+      keep: [evolstage_flame, teff_gspspec, logg_gspspec, mh_gspspec]
+
+  # --- XP-based label catalogues (Gaia DR3 ids) --------------------------------
+
+  andrae2023:
+    title: Andrae, Rix & Chandra 2023 XGBoost Teff, logg, [M/H] from XP (v2.1)
+    reference: Andrae, Rix & Chandra 2023, ApJS 267, 8 (arXiv:2302.02611)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [teff, logg, m_h]
+    notes: no per-star uncertainties; table 2 is the vetted RGB sample
+    size_gb: 6.2
+    source: {kind: zenodo, record: 7945154, include: ["*.csv.gz"]}
+    ready:
+      format: csv
+      glob: [table_1_catwise.csv.gz]
+      id: {column: source_id, release: dr3}
+      labels: {teff: teff_xgboost, logg: logg_xgboost, m_h: mh_xgboost}
+      keep: [in_training_sample]
+
+  shboost2024:
+    title: SHBoost (Khalatyan et al. 2024) XGBoost A_V, Teff, logg, [M/H], mass
+    reference: Khalatyan et al. 2024, A&A 691, A98 (arXiv:2407.06963); doi:10.17876/data/2024_3
+    licence: none stated (AIP data release)
+    keyed_on: gaia_dr3
+    labels: [av, teff, logg, m_h, mass]
+    notes: AIP S3 on port 9000, no published checksums; columns from AIP TAP gaiadr3_contrib.shboost2024
+    size_gb: 23
+    source: {kind: url_list, list: "https://s3.data.aip.de:9000/shboost2024/wget-list-parquet.txt"}
+    ready:
+      format: parquet
+      glob: ["**/*.parquet"]
+      id: {column: source_id, release: dr3}
+      labels:
+        av: {value: xgbdist_av_mean, sigma: xgbdist_av_std}
+        teff: {value: xgbdist_logteff_mean, sigma: xgbdist_logteff_std, transform: pow10}
+        logg: {value: xgbdist_logg_mean, sigma: xgbdist_logg_std}
+        m_h: {value: xgbdist_met_mean, sigma: xgbdist_met_std}
+        mass: {value: xgbdist_mass_mean, sigma: xgbdist_mass_std}
+      keep: [xgb_inputflag, xgb_av_outputflag, xgb_logteff_outputflag, xgb_logg_outputflag,
+             xgb_met_outputflag, xgb_mass_outputflag]
+
+  zhang_green_rix2023:
+    title: Zhang, Green & Rix 2023 XP forward model (Teff, [Fe/H], logg, E, parallax)
+    reference: Zhang, Green & Rix 2023, MNRAS 524, 1855 (arXiv:2303.03420)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [teff, fe_h, logg, e_zgr]
+    notes: README recommends quality_flags < 8; full covariances in zhang_green_rix2023_cov
+    size_gb: 14.7
+    source:
+      kind: zenodo
+      record: 7811871
+      include: ["stellar_params_catalog_*.h5", "README*", "*.py", "extinction_curve.txt"]
+    ready:
+      format: hdf5
+      glob: ["stellar_params_catalog_*.h5"]
+      id: {column: gdr3_source_id, release: dr3}
+      labels:
+        teff: {value: "stellar_params_est[0]", sigma: "stellar_params_err[0]", scale: 1000.0}
+        fe_h: {value: "stellar_params_est[1]", sigma: "stellar_params_err[1]"}
+        logg: {value: "stellar_params_est[2]", sigma: "stellar_params_err[2]"}
+        e_zgr: {value: "stellar_params_est[3]", sigma: "stellar_params_err[3]"}
+      keep: [quality_flags]
+
+  zhang_green_rix2023_cov:
+    title: Zhang, Green & Rix 2023 full parameter covariances
+    reference: Zhang, Green & Rix 2023, MNRAS 524, 1855
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3 (row order of zhang_green_rix2023)
+    labels: [covariances]
+    size_gb: 26.3
+    source: {kind: zenodo, record: 7811871, include: ["stellar_covariances_catalog_*.h5"]}
+
+  zhang_green2024_rv:
+    title: Zhang & Green 2024 XP model with variable extinction curve R(V)
+    reference: Zhang & Green 2025, Science 387, 1209 (Zenodo 11394477)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [teff, fe_h, logg, e, r_v]
+    size_gb: 38.1
+    source: {kind: zenodo, record: 11394477}
+
+  ye2025_ferre_xp:
+    title: Ye et al. 2025 FERRE parameters from corrected XP spectra (68M stars)
+    reference: Ye et al. 2025, A&A 695, A75 (arXiv:2411.19105)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [teff, logg, m_h]
+    notes: zip of VOTables; latest version has no parameter errors
+    size_gb: 1.46
+    source: {kind: zenodo, record: 14712749}
+
+  gaia_net2025:
+    title: Gaia Net (Huson et al. 2025) Teff, logg, [Fe/H] from XP and RVS
+    reference: Huson et al. 2025, ApJ (arXiv:2503.02958)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [teff, logg, fe_h]
+    size_gb: 9.1
+    source: {kind: zenodo, record: 15048995, include: ["*.parquet"]}
+
+  fallows_sanders2024:
+    title: Fallows & Sanders 2024 XP [Fe/H], Teff, logg, [C/Fe], [N/Fe], [alpha/M]
+    reference: Fallows & Sanders 2024, MNRAS (arXiv:2405.10699)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [fe_h, teff, logg, c_fe, n_fe, alpha_m]
+    size_gb: 19.1
+    source: {kind: zenodo, record: 12660210}
+
+  aspgap2024:
+    title: AspGap (Li, Wong, Hogg, Rix & Chandra 2024) XP [M/H], [alpha/M] for 37M giants
+    reference: Li et al. 2024, ApJS (arXiv:2309.14294)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [teff, logg, m_h, alpha_m]
+    size_gb: 8.3
+    source: {kind: zenodo, record: 10469859, include: [JDrgb_37m.hdf5]}
+
+  hattori2025:
+    title: Hattori 2025 XP [M/H] and [alpha/M] quantiles (182M stars)
+    reference: Hattori 2025, ApJ 980, 90 (arXiv:2404.01269)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [m_h, alpha_m]
+    notes: the 48M stars with E(B-V) < 0.1 are the recommended sample
+    size_gb: 42.1
+    source: {kind: zenodo, record: 10902172}
+    ready:
+      format: fits
+      glob: ["*.fits"]
+      id: {column: source_id, release: dr3}
+      labels:
+        m_h: {value: mh_50_qrf, p16: mh_16_qrf, p84: mh_84_qrf}
+        alpha_m: {value: alpham_50_qrf, p16: alpham_16_qrf, p84: alpham_84_qrf}
+      keep: [bool_in_training_sample, bool_flag_cmd_good, ebv_dustmaps_086]
+
+  ardern_arentsen2025:
+    title: Ardern-Arentsen et al. 2025 XP [Fe/H] and [C/Fe] (Andrae vetted giants)
+    reference: Ardern-Arentsen et al. 2025 (arXiv:2410.11077)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [fe_h, c_fe]
+    size_gb: 4.4
+    source: {kind: zenodo, record: 14651678}
+
+  kane2024:
+    title: Kane et al. 2024 XP Teff, logg, [Fe/H], [N/O], [Al/Fe]
+    reference: Kane et al. 2024 (arXiv:2409.00197)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [teff, logg, fe_h, n_o, al_fe]
+    size_gb: 0.11
+    source: {kind: zenodo, record: 14261030}
+    ready:
+      format: fits
+      glob: ["*.fits"]
+      id: {column: source_id, release: dr3}
+      labels:
+        teff: {value: teff, sigma: teff_stdev}
+        logg: {value: logg, sigma: logg_stdev}
+        fe_h: {value: feh, sigma: feh_stdev}
+        n_o: {value: "no", sigma: no_stdev}
+        al_fe: {value: alfe, sigma: alfe_stdev}
+
+  almannaei2025:
+    title: Almannaei et al. 2025 SIDRA-XP ages for 3.2M giants
+    reference: Almannaei et al. 2025, MNRAS (arXiv:2412.09040)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [age, teff, logg, fe_h, c_fe, n_fe, alpha_m]
+    size_gb: 0.70
+    source: {kind: zenodo, record: 18377509}
+
+  srivastava2026:
+    title: Srivastava, Niedzielski & Smiljanic 2026 XP [Fe/H] (LAMOST DR10 trained)
+    reference: Srivastava et al. 2026, A&A 714, A59
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [fe_h]
+    size_gb: 0.63
+    source: {kind: zenodo, record: 20645375}
+
+  shi_huang2026:
+    title: Shi, Huang et al. 2026 photometric [Fe/H] for 14.5M metal-poor XP stars
+    reference: Shi, Huang, Xiao et al. 2026 (Zenodo 19176298)
+    licence: CC-BY-4.0
+    keyed_on: position (no Gaia source_id)
+    labels: [fe_h]
+    size_gb: 1.0
+    source: {kind: zenodo, record: 19176298}
+
+  verberne2024_xp_rv:
+    title: Verberne et al. 2024 radial velocities from XP spectra (main table)
+    reference: Verberne et al. 2024, MNRAS (Zenodo 10043238)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [rv]
+    size_gb: 0.25
+    source: {kind: zenodo, record: 10043238, include: [Main.fits]}
+    ready:
+      format: fits
+      glob: [Main.fits]
+      id: {column: source_id, release: dr3}
+      labels: {rv: {value: rv, sigma: rv_err}}
+
+  xpob3_2026:
+    title: XPOB3 (Laroche, Speagle & Drout 2026) OB stars from XP
+    reference: Laroche, Speagle & Drout 2026 (arXiv:2612.24882)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [teff, lum, mass, age, a0, dist]
+    size_gb: 1.8
+    source: {kind: zenodo, record: 25023736}
+
+  # --- new in 2026 (docs/programme/labels-literature-2026.md) ------------------
+
+  all_the_stars2026:
+    title: All The Stars (Ji, Chandra, Casey, Rix et al.) DR4 XP labels for 300M stars, v0.6A
+    reference: Ji et al. 2026, Zenodo 10.5281/zenodo.25065851 (paper forthcoming)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr4
+    labels: [teff, logg, m_h, alpha_m, c_m, n_m]
+    notes: closest competitor (DR4 XP, trained on SDSS-V, SAGA/JINAbase, H3, wide binaries)
+    size_gb: 34.9
+    source: {kind: zenodo, record: 25065851}
+
+  rix2026_ob:
+    title: Rix et al. 2026 SDSS-V OB stars (Teff, logg, A_V, R_V, vsini, distance, mass, age)
+    reference: Rix et al. 2026 (arXiv:2611.35632)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [teff, logg, av, r_v, vsini, dist, mass, age]
+    size_gb: 0.25
+    source: {kind: zenodo, record: 23913922}
+
+  shen_speagle_ho2026:
+    title: Shen, Speagle & Ho 2026 cross-survey Transformer labels (20 abundances, ages)
+    reference: Shen, Speagle & Ho 2026 (arXiv:2604.25786)
+    licence: see Zenodo record
+    keyed_on: gaia_dr3
+    labels: [teff, logg, fe_h, x_fe, dist, age]
+    size_gb: 1.27
+    source: {kind: zenodo, record: 19830515}
+
+  willett2026_seismic:
+    title: Willett et al. 2026 asteroseismic ages and masses for 17k Kepler/K2/TESS giants
+    reference: Willett et al. 2026, MNRAS 550 (arXiv:2602.06870)
+    licence: see Zenodo record
+    keyed_on: gaia_dr3
+    labels: [age, mass]
+    size_gb: 0.05
+    source: {kind: zenodo, record: 18417071}
+
+  pristine_dr2:
+    title: Pristine DR2 CaHK photometric metallicities (15M FGK stars)
+    reference: Yuan et al. 2026, A&A (arXiv:2610.20714)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [fe_h]
+    size_gb: 6.6
+    source: {kind: zenodo, record: 21092750}
+
+  # --- survey compilations -------------------------------------------------------
+
+  sos_dr1:
+    title: Survey of Surveys I (Tsantaki et al. 2022) homogenised radial velocities
+    reference: Tsantaki et al. 2022, A&A 659, A95 (arXiv:2110.09316)
+    licence: none stated (SSDC GaiaPortal)
+    keyed_on: gaia_dr2
+    labels: [rv]
+    size_gb: 0.49
+    source:
+      kind: urls
+      files: [{url: "https://gaiaportal.ssdc.asi.it/assets/data/sosdr1.csv.gz", size: 493382422}]
+    ready:
+      format: csv
+      glob: [sosdr1.csv.gz]
+      id: {column: sosdr1_gaiaSourceId, release: dr2}
+      labels: {rv: {value: sosdr1_RVcor_merged, sigma: sosdr1_errRVcor_merged}}
+      keep: [sosdr1_flag_rv, sosdr1_flag_binary, sosdr1_N]
+
+  sos_dr2:
+    title: Survey of Surveys II (Turchi et al. 2025) spectroscopic and ML Teff, logg, [Fe/H]
+    reference: Turchi et al. 2025, A&A 700, A195 (arXiv:2507.05901)
+    licence: none stated (SSDC GaiaPortal)
+    keyed_on: gaia_dr3 (and dr2)
+    labels: [teff, logg, fe_h]
+    notes: spec_* are calibrated spectroscopic labels, ml_* photometric MLP predictions
+    size_gb: 2.0
+    source:
+      kind: urls
+      files: [{url: "https://gaiaportal.ssdc.asi.it/assets/data/SoSdr2.csv.gz", size: 1999350194}]
+    ready:
+      format: csv
+      glob: [SoSdr2.csv.gz]
+      id: {column: gaiaDR3id, release: dr3}
+      labels:
+        teff: {value: spec_Teff, sigma: spec_err_Teff}
+        logg: {value: spec_log_g, sigma: spec_err_log_g}
+        fe_h: {value: spec_FeH, sigma: spec_err_FeH}
+        teff_ml: {value: ml_Teff, sigma: ml_err_Teff}
+        logg_ml: {value: ml_log_g, sigma: ml_err_log_g}
+        fe_h_ml: {value: ml_FeH, sigma: ml_err_FeH}
+      keep: [source, gaiaDR2id]
+
+  # SoS DR3 (Avdeeva et al. 2026, arXiv:2611.07936): announced for the SSDC
+  # portal and CDS, not downloadable on 2026-12-17. Add when published.
+
+  # --- distances, ages and StarHorse -------------------------------------------------
+
+  bailer_jones2021:
+    title: Bailer-Jones et al. 2021 geometric and photogeometric distances (EDR3)
+    reference: Bailer-Jones et al. 2021, AJ 161, 147 (arXiv:2012.05220)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3
+    labels: [dist]
+    notes: GAVO full dump, no published checksum; also LSDB HATS gaia_edr3_distances
+    size_gb: 53.5
+    source:
+      kind: urls
+      files: [{url: "http://vo.ari.uni-heidelberg.de/gedr3dist/gedr3dist.dump.gz", size: 53467937541}]
+    ready:
+      format: csv
+      glob: [gedr3dist.dump.gz]
+      id: {column: source_id, release: dr3}
+      labels:
+        dist: {value: r_med_photogeo, p16: r_lo_photogeo, p84: r_hi_photogeo}
+        dist_geo: {value: r_med_geo, p16: r_lo_geo, p84: r_hi_geo}
+      keep: [flag]
+
+  starhorse2021:
+    title: StarHorse 2021 (Anders et al. 2022) distances, extinctions, parameters for 362M stars
+    reference: Anders et al. 2022, A&A 658, A91 (arXiv:2111.01860); doi:10.17876/data/2021_1
+    licence: none stated (AIP data release)
+    keyed_on: gaia_dr3
+    labels: [dist, av, teff, logg, m_h, mass]
+    notes: AIP S3 on port 9000; columns from AIP TAP gaiaedr3_contrib.starhorse
+    size_gb: 115
+    source: {kind: url_list, list: "https://s3.data.aip.de:9000/sh21/list-parquet.txt"}
+    ready:
+      format: parquet
+      glob: ["**/*.parquet"]
+      id: {column: source_id, release: dr3}
+      labels:
+        dist: {value: dist50, p16: dist16, p84: dist84, scale: 1000.0}
+        av: {value: av50, p16: av16, p84: av84}
+        teff: {value: teff50, p16: teff16, p84: teff84}
+        logg: {value: logg50, p16: logg16, p84: logg84}
+        m_h: {value: met50, p16: met16, p84: met84}
+        mass: {value: mass50, p16: mass16, p84: mass84}
+      keep: [fidelity, sh_photoflag, sh_outflag]
+
+  starhorse_spec2023:
+    title: StarHorse for spectroscopic surveys (Queiroz et al. 2023), with ages (v2)
+    reference: Queiroz et al. 2023, A&A 673, A155 (arXiv:2303.09926); doi:10.17876/data/2023_1
+    licence: none stated (AIP data release)
+    keyed_on: gaia_dr3
+    labels: [dist, av, teff, logg, m_h, mass, age]
+    size_gb: 10
+    source: {kind: url_list, list: "https://s3.data.aip.de:9000/shaqueiroz2023/list.txt"}
+
+  # --- 3D dust ------------------------------------------------------------------------
+
+  edenhofer2024:
+    title: Edenhofer et al. 2024 3D dust map (HEALPix mean/std) and per-star extinctions
+    reference: Edenhofer et al. 2024, A&A 685, A82 (arXiv:2308.01295)
+    licence: CC-BY-4.0
+    keyed_on: gaia_dr3 (star table gaia_id); map in HEALPix and distance
+    labels: [extinction (ZGR23 units)]
+    notes: the full record is 122.7 GB; samples_healpix.fits (19.5 GB) is left out
+    size_gb: 11.0
+    source:
+      kind: zenodo
+      record: 10658339
+      include: [stellar_extinction_catalog.fits, mean_and_std_healpix.fits, "README*"]
+
+  bayestar19:
+    title: Bayestar19 3D dust map (Green et al. 2019)
+    reference: Green et al. 2019, ApJ 887, 93 (arXiv:1905.02734); doi:10.7910/DVN/2EJ9TX
+    licence: CC0-1.0
+    keyed_on: map (HEALPix, distance modulus)
+    labels: [E(g-r)]
+    size_gb: 0.54
+    source:
+      kind: urls
+      files:
+        - {path: bayestar2019.fits.gz, size: 543177731, md5: debb0113990e2d5b9259508ce558907a,
+           url: "https://dataverse.harvard.edu/api/access/datafile/3424708"}

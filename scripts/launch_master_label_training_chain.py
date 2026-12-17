@@ -1612,6 +1612,30 @@ STEPS["ebv-labels-v7p2"] = dict(
 assert "--gaia dr4" in STEPS["ebv-labels-v7p2"]["command"]
 
 
+# Published label catalogues in their original form (configs/label-catalogues.yaml,
+# scripts/label_catalogues.py): Gaia DR4 AP tables missing from the HATS tree, the XP
+# label catalogues, survey compilations, distances, StarHorse and 3D dust, checked
+# against the archives' sizes and MD5s, into catalogues/labels/<name>/original; then
+# the ready copies (catalogues/labels/<name>/ready). Tier 1 (entries up to 36 GB, so
+# All The Stars is in; about 235 GB) first; the large ones (DR4 ap_xp 298 GB, StarHorse
+# 2021, Bailer-Jones, Hattori, Zhang & Green 2024) wait for the astroai free-space check.
+# CPU and network only.
+_LC = "python -u scripts/label_catalogues.py"
+STEPS["label-catalogues-tier1"] = dict(
+    run_id="label_catalogues_20261217_tier1",
+    gpu=0,
+    ram=32,
+    cpu=8,
+    command=(
+        f"{_LC} fetch --all --max-gb 36 --workers 8"
+        ' 2>&1 | tee "$experiment_output/fetch.log";'
+        f' "${{pixi_run[@]}}" {_LC} prepare --all --max-gb 36'
+        ' 2>&1 | tee "$experiment_output/prepare.log"'
+    ),
+    files=[],
+)
+
+
 # Read-only audit of every HATS catalogue under /arc/projects/hats, the community tree
 # Pensus maintains (docs/hats-survey-audit-20261124.md): directory listings, small
 # metadata files, every partition footer, a stratified sample of partitions (with a
