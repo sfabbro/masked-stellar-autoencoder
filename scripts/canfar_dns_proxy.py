@@ -1,7 +1,7 @@
 """Loopback HTTPS CONNECT tunnel for CANFAR workers with broken DNS.
 
 TLS stays end to end between the package client and the original hostname.
-Only explicitly supplied public hosts on port 443 are accepted.
+Only explicitly supplied public hosts on port 443 are accepted (plus EXTRA_PORTS).
 """
 
 import os
@@ -9,6 +9,9 @@ import select
 import socket
 import socketserver
 import threading
+
+# The AIP data releases (SHBoost, StarHorse) are served by S3 on port 9000.
+EXTRA_PORTS = {("s3.data.aip.de", "9000")}
 
 
 def start_dns_proxy(addresses):
@@ -24,7 +27,8 @@ def start_dns_proxy(addresses):
                     return
             method, authority, _ = header.split(b"\r\n", 1)[0].decode("ascii").split()
             host, port = authority.rsplit(":", 1)
-            if method != "CONNECT" or port != "443" or host not in addresses:
+            port_ok = port == "443" or (host, port) in EXTRA_PORTS
+            if method != "CONNECT" or not port_ok or host not in addresses:
                 self.request.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
                 return
             try:

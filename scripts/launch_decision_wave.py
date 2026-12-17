@@ -42,6 +42,12 @@ def addresses():
         "www.lamost.org",
         "data.desi.lbl.gov",
         "www.rave-survey.org",
+        # Published label catalogues (scripts/label_catalogues.py).
+        "cdn.gea.esac.esa.int",
+        "gaiaportal.ssdc.asi.it",
+        "dataverse.harvard.edu",
+        "dvn-cloud.s3.amazonaws.com",
+        "s3.data.aip.de",
         # Pixi release downloads (entrypoint installs Pixi when the image lacks it).
         "release-assets.githubusercontent.com",
         "objects.githubusercontent.com",
