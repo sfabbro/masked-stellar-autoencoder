@@ -1,0 +1,22 @@
+{
+  "run_id": "label_catalogues_20261218_large",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/label_catalogues_20261218_large",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/label_catalogues_20261218_large",
+  "source_commit": "a99cf6129a4280b7c515e246b6de9dbfa6719dab",
+  "branch": "main",
+  "command": "mkdir -p \"$experiment_output\" && for n in gaia_dr4_ap_xp starhorse2021 bailer_jones2021 hattori2025 zhang_green2024_rv; do ( \"${pixi_run[@]}\" python -u scripts/label_catalogues.py fetch \"$n\" --workers 4 > \"$experiment_output/fetch-$n.log\" 2>&1; case \" gaia_dr4_ap_xp starhorse2021 bailer_jones2021 hattori2025 \" in *\" $n \"*) \"${pixi_run[@]}\" python -u scripts/label_catalogues.py prepare \"$n\" > \"$experiment_output/prepare-$n.log\" 2>&1;; esac ) & done; wait; tail -n 3 \"$experiment_output\"/*.log",
+  "utc": "2026-12-18T04:58:22.805998+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "jbvy9isg"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 8,
+    "ram": 48
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "f78a60c156d314115b676858df6ad0bc9885ab228cc7e4548852356fc4efbc69"
+}
