@@ -616,7 +616,7 @@ catalogues:
     size_gb: 53.5
     source:
       kind: urls
-      files: [{url: "http://vo.ari.uni-heidelberg.de/gedr3dist/gedr3dist.dump.gz", size: 53467937541}]
+      files: [{url: "https://vo.ari.uni-heidelberg.de/gedr3dist/gedr3dist.dump.gz", size: 53467937541}]
     ready:
       format: csv
       glob: [gedr3dist.dump.gz]

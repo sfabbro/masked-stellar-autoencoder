@@ -1655,6 +1655,36 @@ STEPS["label-catalogues-aip"] = dict(
     files=[],
 )
 
+# The five large published catalogues (~550 GB): one fetch per catalogue, in
+# parallel (Zenodo and the Heidelberg dump are per-connection slow), then the ready
+# copy for those with a registry mapping. Originals go to the registry root; the
+# public HATS builds come after.
+_LARGE = (
+    "gaia_dr4_ap_xp",
+    "starhorse2021",
+    "bailer_jones2021",
+    "hattori2025",
+    "zhang_green2024_rv",
+)
+_PREP = ("gaia_dr4_ap_xp", "starhorse2021", "bailer_jones2021", "hattori2025")
+STEPS["label-catalogues-large"] = dict(
+    run_id="label_catalogues_20261218_large",
+    gpu=0,
+    ram=48,
+    cpu=8,
+    command=(
+        'mkdir -p "$experiment_output" && for n in '
+        + " ".join(_LARGE)
+        + f'; do ( "${{pixi_run[@]}}" {_LC} fetch "$n" --workers 4'
+        ' > "$experiment_output/fetch-$n.log" 2>&1; case " '
+        + " ".join(_PREP)
+        + f' " in *" $n "*) "${{pixi_run[@]}}" {_LC} prepare "$n"'
+        ' > "$experiment_output/prepare-$n.log" 2>&1;; esac ) & done; wait;'
+        ' tail -n 3 "$experiment_output"/*.log'
+    ),
+    files=[],
+)
+
 # Read-only audit of every HATS catalogue under /arc/projects/hats, the community tree
 # Pensus maintains (docs/hats-survey-audit-20261124.md): directory listings, small
 # metadata files, every partition footer, a stratified sample of partitions (with a

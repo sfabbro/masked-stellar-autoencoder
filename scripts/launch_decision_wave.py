@@ -48,6 +48,7 @@ def addresses():
         "dataverse.harvard.edu",
         "dvn-cloud.s3.amazonaws.com",
         "s3.data.aip.de",
+        "vo.ari.uni-heidelberg.de",
         # Pixi release downloads (entrypoint installs Pixi when the image lacks it).
         "release-assets.githubusercontent.com",
         "objects.githubusercontent.com",
