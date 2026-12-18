@@ -161,3 +161,31 @@ def test_prepare_maps_percentiles_and_sigmas(tmp_path):
     np.testing.assert_allclose(out["e_age"], 0.5)
     assert set(out["gaia_release"].astype(str)) == {"dr4"}
     assert list(out["native_flags"]) == [f"f{i}" for i in range(n)]
+
+
+def test_pow10_and_missing_sentinels():
+    spec = {
+        "id": {"column": "sid", "release": "dr3"},
+        "missing": [-999.0],
+        "labels": {
+            "teff": {"value": "logt", "sigma": "e_logt", "transform": "pow10"},
+            "age": {"value": "a50", "p16": "a16", "p84": "a84"},
+        },
+    }
+    t = pa.table(
+        {
+            "sid": np.array([1, 2], np.int64),
+            "logt": [np.log10(5000.0), np.log10(6000.0)],
+            "e_logt": [0.01, 0.01],
+            "a50": [5.0, -999.0],
+            "a16": [4.0, -999.0],
+            "a84": [7.0, -999.0],
+        }
+    )
+    out = L.to_ready(t, spec).to_pandas()
+    np.testing.assert_allclose(out["teff"], [5000.0, 6000.0])
+    np.testing.assert_allclose(
+        out["e_teff"], np.log(10) * np.array([5000.0, 6000.0]) * 0.01
+    )
+    assert out["age"][0] == 5.0 and np.isnan(out["age"][1])
+    assert out["e_age"][0] == 1.5 and np.isnan(out["e_age"][1])

@@ -16,6 +16,8 @@
 #   labels: {std: native} or {std: {value, p16, p84 | sigma, scale}}
 #   label_patterns: one template for many labels; "{n}" is the native stem
 #   keep: native columns copied as native_<name> (flags, line counts, ...)
+#   missing: sentinel values meaning "no estimate" (set to NaN)
+#   transform: pow10 when the native value is log10 of ours (sigma propagated)
 #
 # Gaia DR4 conventions (Gaia DR4 documentation, chapter on astrophysical
 # parameters): *_lower / *_upper are the 16th / 84th percentiles; GSP-Spec
@@ -610,6 +612,23 @@ catalogues:
     labels: [dist, av, teff, logg, m_h, mass, age]
     size_gb: 10
     source: {kind: url_list, list: "https://s3.data.aip.de:9000/shaqueiroz2023/list.txt"}
+    # columns read from the fetched GES file (2026-12-18): dist in kpc, ages in Gyr
+    # with -999 where StarHorse gives none (StarHorse_AGEFLAG = NOAGE)
+    ready:
+      format: fits
+      glob: ["*_StarHorse_v2.fits"]
+      id: {column: DR3_source_id, release: dr3}
+      missing: [-999.0]
+      labels:
+        teff: {value: teff50, p16: teff16, p84: teff84}
+        logg: {value: logg50, p16: logg16, p84: logg84}
+        m_h: {value: met50, p16: met16, p84: met84}
+        mass: {value: mass50, p16: mass16, p84: mass84}
+        dist: {value: dist50, p16: dist16, p84: dist84, scale: 1000.0}
+        av: {value: AV50, p16: AV16, p84: AV84}
+        age: {value: age50, p16: age16, p84: age84}
+      keep: [OBJECT, StarHorse_INPUTFLAGS, StarHorse_OUTPUTFLAGS, StarHorse_AGEFLAG,
+             StarHorse_AGE_INOUT]
 
   # --- 3D dust ------------------------------------------------------------------------
 

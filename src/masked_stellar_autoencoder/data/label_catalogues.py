@@ -355,11 +355,17 @@ def to_ready(table, spec: dict):
     """Map one native table (pyarrow) to the ready columns (pyarrow)."""
     import pyarrow as pa
 
-    def col(name):
-        return np.asarray(table.column(name).to_numpy(zero_copy_only=False), np.float64)
-
     # native columns may be "name[i]" (one column of an array dataset); the
-    # reader has already split them into flat columns of that name
+    # reader has already split them into flat columns of that name.
+    # ``missing``: sentinel values the catalogue uses for "no estimate" (StarHorse
+    # writes -999 for ages it does not give); they become NaN.
+    missing = np.asarray(spec.get("missing") or [], np.float64)
+
+    def col(name):
+        x = np.asarray(table.column(name).to_numpy(zero_copy_only=False), np.float64)
+        if missing.size:
+            x = np.where(np.isin(x, missing), np.nan, x)
+        return x
 
     ids = table.column(spec["id"]["column"]).to_numpy(zero_copy_only=False)
     out = {
