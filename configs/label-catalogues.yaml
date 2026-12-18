@@ -12,6 +12,14 @@
 #   urls      an explicit list (url, optional path/size/md5)
 # include/exclude: optional glob filters on the published relative paths.
 #
+# category (the user's types, 18 Dec 2026):
+#   official     survey or mission release from its own pipeline (incl. survey VACs)
+#   prior_model  derived from the same survey data with strong astrophysical priors
+#                (StarHorse, isochrones, seismology, Bayesian distances, dust maps)
+#   compilation  homogenised compilation of several surveys
+#   ml_transfer  labels transferred by machine learning (mostly XP or photometry):
+#                competitors and QA only, never training labels
+#
 # ready: how `prepare` maps the original to our columns (see module docstring).
 #   labels: {std: native} or {std: {value, p16, p84 | sigma, scale}}
 #   label_patterns: one template for many labels; "{n}" is the native stem
@@ -60,6 +68,7 @@ catalogues:
     reference: Gaia Collaboration 2026, Gaia DR4 (astrophysical_parameters_rvs)
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: gaia_dr4
+    category: official
     labels: [teff, logg, m_h, alpha_fe, fe_h, mass, age, radius, lum]
     size_gb: 9.8
     source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/ApRvs}
@@ -87,6 +96,7 @@ catalogues:
     reference: Gaia Collaboration 2026, Gaia DR4 (astrophysical_parameters_chem)
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: gaia_dr4
+    category: official
     labels: [x_fe for Al Ca Ce Cl Cr FeII K Mg Na Nd N Ni P S Si Sm Sr Ti Zr Hf; fe_m]
     size_gb: 1.6
     source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/ApChem}
@@ -111,6 +121,7 @@ catalogues:
     reference: Gaia Collaboration 2026, Gaia DR4 (astrophysical_parameters_xp)
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: gaia_dr4
+    category: official
     labels: [teff, logg, m_h, fe_h, dist, a0, ag, ebv, radius, mass, age, lum]
     size_gb: 298
     source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/ApXp}
@@ -138,6 +149,7 @@ catalogues:
     reference: Gaia Collaboration 2026, Gaia DR4 (astrophysical_parameters_hot)
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: gaia_dr4
+    category: official
     labels: [teff, logg, fe_h, vsini, a0, ag, ebv]
     size_gb: 1.1
     source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/ApHot}
@@ -157,6 +169,7 @@ catalogues:
     reference: Gaia Collaboration 2026, Gaia DR4 (astrophysical_parameters_emission)
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: gaia_dr4
+    category: official
     labels: [activity index, emission-line class probabilities]
     size_gb: 4.5
     source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/ApEmission}
@@ -166,6 +179,7 @@ catalogues:
     reference: Gaia Collaboration 2026, Gaia DR4 (vari_rotation_modulation)
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: gaia_dr4
+    category: official
     labels: [prot]
     size_gb: 29
     source: {kind: gaia_cdn, prefix: Gaia/gdr4/Variability/VariRotationModulation}
@@ -182,6 +196,7 @@ catalogues:
     reference: Gaia Collaboration 2026, Gaia DR4 performance verification (lmc_smc_members)
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: gaia_dr4
+    category: official
     labels: [membership probability]
     size_gb: 4.1
     source: {kind: gaia_cdn, prefix: Gaia/gdr4/Performance_verification/LmcSmcMembers}
@@ -191,6 +206,7 @@ catalogues:
     reference: Gaia Collaboration 2026, Gaia DR4 (total_galactic_extinction_map)
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: healpix
+    category: official
     labels: [a0 (map)]
     size_gb: 0.31
     source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/TotalGalacticExtinctionMap}
@@ -200,6 +216,7 @@ catalogues:
     reference: Gaia Collaboration 2026, Gaia DR4 (total_galactic_extinction_map_opt)
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: healpix
+    category: official
     labels: [a0 (map)]
     size_gb: 0.025
     source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/TotalGalacticExtinctionMapOpt}
@@ -209,6 +226,7 @@ catalogues:
     reference: Gaia Collaboration 2026, Gaia DR4 (interstellar_medium_params)
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: healpix
+    category: official
     labels: [DIB equivalent widths]
     size_gb: 0.17
     source: {kind: gaia_cdn, prefix: Gaia/gdr4/Astrophysical_parameters/InterstellarMediumParams}
@@ -220,6 +238,7 @@ catalogues:
     reference: Gaia Collaboration, Creevey et al. 2023, A&A 674, A39
     licence: https://www.cosmos.esa.int/web/gaia-users/license
     keyed_on: gaia_dr3
+    category: official
     labels: [teff, logg, m_h, alpha_fe, mass, age, radius, lum]
     size_gb: 0.18
     source:
@@ -259,6 +278,7 @@ catalogues:
     reference: Andrae, Rix & Chandra 2023, ApJS 267, 8 (arXiv:2302.02611)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [teff, logg, m_h]
     notes: no per-star uncertainties; table 2 is the vetted RGB sample
     size_gb: 6.2
@@ -275,6 +295,7 @@ catalogues:
     reference: Khalatyan et al. 2024, A&A 691, A98 (arXiv:2407.06963); doi:10.17876/data/2024_3
     licence: none stated (AIP data release)
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [av, teff, logg, m_h, mass]
     notes: AIP S3 on port 9000, no published checksums; columns from AIP TAP gaiadr3_contrib.shboost2024
     size_gb: 23
@@ -297,6 +318,7 @@ catalogues:
     reference: Zhang, Green & Rix 2023, MNRAS 524, 1855 (arXiv:2303.03420)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [teff, fe_h, logg, e_zgr]
     notes: README recommends quality_flags < 8; full covariances in zhang_green_rix2023_cov
     size_gb: 14.7
@@ -320,6 +342,7 @@ catalogues:
     reference: Zhang, Green & Rix 2023, MNRAS 524, 1855
     licence: CC-BY-4.0
     keyed_on: gaia_dr3 (row order of zhang_green_rix2023)
+    category: ml_transfer
     labels: [covariances]
     size_gb: 26.3
     source: {kind: zenodo, record: 7811871, include: ["stellar_covariances_catalog_*.h5"]}
@@ -329,6 +352,7 @@ catalogues:
     reference: Zhang & Green 2025, Science 387, 1209 (Zenodo 11394477)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [teff, fe_h, logg, e, r_v]
     size_gb: 38.1
     source: {kind: zenodo, record: 11394477}
@@ -338,6 +362,7 @@ catalogues:
     reference: Ye et al. 2025, A&A 695, A75 (arXiv:2411.19105)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [teff, logg, m_h]
     notes: zip of VOTables; latest version has no parameter errors
     size_gb: 1.46
@@ -348,6 +373,7 @@ catalogues:
     reference: Huson et al. 2025, ApJ (arXiv:2503.02958)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [teff, logg, fe_h]
     size_gb: 9.1
     source: {kind: zenodo, record: 15048995, include: ["*.parquet"]}
@@ -357,6 +383,7 @@ catalogues:
     reference: Fallows & Sanders 2024, MNRAS (arXiv:2405.10699)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [fe_h, teff, logg, c_fe, n_fe, alpha_m]
     size_gb: 19.1
     source: {kind: zenodo, record: 12660210}
@@ -366,6 +393,7 @@ catalogues:
     reference: Li et al. 2024, ApJS (arXiv:2309.14294)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [teff, logg, m_h, alpha_m]
     size_gb: 8.3
     source: {kind: zenodo, record: 10469859, include: [JDrgb_37m.hdf5]}
@@ -375,6 +403,7 @@ catalogues:
     reference: Hattori 2025, ApJ 980, 90 (arXiv:2404.01269)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [m_h, alpha_m]
     notes: the 48M stars with E(B-V) < 0.1 are the recommended sample
     size_gb: 42.1
@@ -393,6 +422,7 @@ catalogues:
     reference: Ardern-Arentsen et al. 2025 (arXiv:2410.11077)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [fe_h, c_fe]
     size_gb: 4.4
     source: {kind: zenodo, record: 14651678}
@@ -402,6 +432,7 @@ catalogues:
     reference: Kane et al. 2024 (arXiv:2409.00197)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [teff, logg, fe_h, n_o, al_fe]
     size_gb: 0.11
     source: {kind: zenodo, record: 14261030}
@@ -421,6 +452,7 @@ catalogues:
     reference: Almannaei et al. 2025, MNRAS (arXiv:2412.09040)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [age, teff, logg, fe_h, c_fe, n_fe, alpha_m]
     size_gb: 0.70
     source: {kind: zenodo, record: 18377509}
@@ -430,6 +462,7 @@ catalogues:
     reference: Srivastava et al. 2026, A&A 714, A59
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [fe_h]
     size_gb: 0.63
     source: {kind: zenodo, record: 20645375}
@@ -439,6 +472,7 @@ catalogues:
     reference: Shi, Huang, Xiao et al. 2026 (Zenodo 19176298)
     licence: CC-BY-4.0
     keyed_on: position (no Gaia source_id)
+    category: ml_transfer
     labels: [fe_h]
     size_gb: 1.0
     source: {kind: zenodo, record: 19176298}
@@ -448,6 +482,7 @@ catalogues:
     reference: Verberne et al. 2024, MNRAS (Zenodo 10043238)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [rv]
     size_gb: 0.25
     source: {kind: zenodo, record: 10043238, include: [Main.fits]}
@@ -462,6 +497,7 @@ catalogues:
     reference: Laroche, Speagle & Drout 2026 (arXiv:2612.24882)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: prior_model
     labels: [teff, lum, mass, age, a0, dist]
     size_gb: 1.8
     source: {kind: zenodo, record: 25023736}
@@ -473,6 +509,7 @@ catalogues:
     reference: Ji et al. 2026, Zenodo 10.5281/zenodo.25065851 (paper forthcoming)
     licence: CC-BY-4.0
     keyed_on: gaia_dr4
+    category: ml_transfer
     labels: [teff, logg, m_h, alpha_m, c_m, n_m]
     notes: closest competitor (DR4 XP, trained on SDSS-V, SAGA/JINAbase, H3, wide binaries)
     size_gb: 34.9
@@ -483,6 +520,7 @@ catalogues:
     reference: Rix et al. 2026 (arXiv:2611.35632)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: official
     labels: [teff, logg, av, r_v, vsini, dist, mass, age]
     size_gb: 0.25
     source: {kind: zenodo, record: 23913922}
@@ -492,6 +530,7 @@ catalogues:
     reference: Shen, Speagle & Ho 2026 (arXiv:2604.25786)
     licence: see Zenodo record
     keyed_on: gaia_dr3
+    category: compilation
     labels: [teff, logg, fe_h, x_fe, dist, age]
     size_gb: 1.27
     source: {kind: zenodo, record: 19830515}
@@ -501,6 +540,7 @@ catalogues:
     reference: Willett et al. 2026, MNRAS 550 (arXiv:2602.06870)
     licence: see Zenodo record
     keyed_on: gaia_dr3
+    category: prior_model
     labels: [age, mass]
     size_gb: 0.05
     source: {kind: zenodo, record: 18417071}
@@ -510,6 +550,7 @@ catalogues:
     reference: Yuan et al. 2026, A&A (arXiv:2610.20714)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: ml_transfer
     labels: [fe_h]
     size_gb: 6.6
     source: {kind: zenodo, record: 21092750}
@@ -521,6 +562,7 @@ catalogues:
     reference: Tsantaki et al. 2022, A&A 659, A95 (arXiv:2110.09316)
     licence: none stated (SSDC GaiaPortal)
     keyed_on: gaia_dr2
+    category: compilation
     labels: [rv]
     size_gb: 0.49
     source:
@@ -538,6 +580,7 @@ catalogues:
     reference: Turchi et al. 2025, A&A 700, A195 (arXiv:2507.05901)
     licence: none stated (SSDC GaiaPortal)
     keyed_on: gaia_dr3 (and dr2)
+    category: compilation
     labels: [teff, logg, fe_h]
     notes: spec_* are calibrated spectroscopic labels, ml_* photometric MLP predictions
     size_gb: 2.0
@@ -567,6 +610,7 @@ catalogues:
     reference: Bailer-Jones et al. 2021, AJ 161, 147 (arXiv:2012.05220)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3
+    category: prior_model
     labels: [dist]
     notes: GAVO full dump, no published checksum; also LSDB HATS gaia_edr3_distances
     size_gb: 53.5
@@ -587,6 +631,7 @@ catalogues:
     reference: Anders et al. 2022, A&A 658, A91 (arXiv:2111.01860); doi:10.17876/data/2021_1
     licence: none stated (AIP data release)
     keyed_on: gaia_dr3
+    category: prior_model
     labels: [dist, av, teff, logg, m_h, mass]
     notes: AIP S3 on port 9000; columns from AIP TAP gaiaedr3_contrib.starhorse
     size_gb: 115
@@ -609,6 +654,7 @@ catalogues:
     reference: Queiroz et al. 2023, A&A 673, A155 (arXiv:2303.09926); doi:10.17876/data/2023_1
     licence: none stated (AIP data release)
     keyed_on: gaia_dr3
+    category: prior_model
     labels: [dist, av, teff, logg, m_h, mass, age]
     size_gb: 10
     source: {kind: url_list, list: "https://s3.data.aip.de:9000/shaqueiroz2023/list.txt"}
@@ -637,6 +683,7 @@ catalogues:
     reference: Edenhofer et al. 2024, A&A 685, A82 (arXiv:2308.01295)
     licence: CC-BY-4.0
     keyed_on: gaia_dr3 (star table gaia_id); map in HEALPix and distance
+    category: prior_model
     labels: [extinction (ZGR23 units)]
     notes: the full record is 122.7 GB; samples_healpix.fits (19.5 GB) is left out
     size_gb: 11.0
@@ -650,6 +697,7 @@ catalogues:
     reference: Green et al. 2019, ApJ 887, 93 (arXiv:1905.02734); doi:10.7910/DVN/2EJ9TX
     licence: CC0-1.0
     keyed_on: map (HEALPix, distance modulus)
+    category: prior_model
     labels: [E(g-r)]
     size_gb: 0.54
     source:

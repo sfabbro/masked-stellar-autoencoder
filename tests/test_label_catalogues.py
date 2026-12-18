@@ -189,3 +189,13 @@ def test_pow10_and_missing_sentinels():
     )
     assert out["age"][0] == 5.0 and np.isnan(out["age"][1])
     assert out["e_age"][0] == 1.5 and np.isnan(out["e_age"][1])
+
+
+def test_every_entry_has_a_category_and_ml_transfer_is_not_for_training():
+    cats = L.load_registry()["catalogues"]
+    assert {e["category"] for e in cats.values()} <= set(L.CATEGORIES)
+    assert "ml_transfer" not in L.TRAINING_CATEGORIES
+    for name in ("andrae2023", "shboost2024", "all_the_stars2026", "gaia_net2025"):
+        assert cats[name]["category"] == "ml_transfer", name
+    assert cats["gaia_dr4_ap_rvs"]["category"] == "official"
+    assert cats["starhorse_spec2023"]["category"] == "prior_model"

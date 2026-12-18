@@ -50,6 +50,10 @@ REGISTRY = Path(__file__).resolve().parents[3] / "configs" / "label-catalogues.y
 # community HATS tree: read it, never write to it (AGENTS.md)
 READ_ONLY = (Path("/arc/projects/hats"),)
 USER_AGENT = "msa-label-catalogues/1.0"
+# The user's catalogue types; ml_transfer entries are competitors and QA only,
+# never training labels (they are trained on the other three).
+CATEGORIES = ("official", "prior_model", "compilation", "ml_transfer")
+TRAINING_CATEGORIES = ("official", "prior_model", "compilation")
 CHUNK = 1 << 22
 
 
@@ -70,6 +74,8 @@ def load_registry(path=REGISTRY) -> dict:
         for key in ("title", "reference", "licence", "source"):
             if key not in e:
                 raise ValueError(f"{name}: missing {key}")
+        if e.get("category") not in CATEGORIES:
+            raise ValueError(f"{name}: category must be one of {CATEGORIES}")
         if e["source"].get("kind") not in SOURCE_KINDS:
             raise ValueError(f"{name}: unknown source kind {e['source'].get('kind')}")
     return reg
@@ -316,6 +322,7 @@ def fetch(
         "licence": entry["licence"],
         "source": entry["source"],
         "keyed_on": entry.get("keyed_on"),
+        "category": entry.get("category"),
         "labels": entry.get("labels"),
         "fetched_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "n_files": len(records),
@@ -476,7 +483,8 @@ def prepare(
             )
             n_rows, k = n_rows + t.num_rows, k + 1
         log(f"  {p.relative_to(original)}: {n_rows} rows so far")
-    info = {"name": name, "rows": n_rows, "parts": k, "inputs": len(paths),
+    info = {"name": name, "category": entry.get("category"), "rows": n_rows,
+            "parts": k, "inputs": len(paths),
             "prepared_utc": datetime.now(UTC).isoformat(timespec="seconds"),
             "mapping": spec}  # fmt: skip
     (root / name / "ready.json").write_text(json.dumps(info, indent=1))

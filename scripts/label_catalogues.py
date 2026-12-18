@@ -60,7 +60,7 @@ def main(argv=None) -> int:
     if a.action == "list":
         for n in names:
             e = cats[n]
-            print(f"{n:34s} {e['source']['kind']:9s} {str(e.get('size_gb', '?')):>7s} GB  "
+            print(f"{n:34s} {e['category']:11s} {e['source']['kind']:9s} {str(e.get('size_gb', '?')):>7s} GB  "
                   f"ready={'yes' if e.get('ready') else 'no ':3s}  {e['title']}")  # fmt: skip
         return 0
 
