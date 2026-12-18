@@ -1,0 +1,22 @@
+{
+  "run_id": "label_catalogues_20261218_starhorse_spec",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/label_catalogues_20261218_starhorse_spec",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/label_catalogues_20261218_starhorse_spec",
+  "source_commit": "d0f1559cb4df1a2d421d65299e4cb843f9c1d943",
+  "branch": "main",
+  "command": "mkdir -p \"$experiment_output\" && \"${pixi_run[@]}\" python -u scripts/label_catalogues.py prepare starhorse_spec2023 2>&1 | tee \"$experiment_output/prepare.log\"",
+  "utc": "2026-12-18T16:31:34.927762+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "nrd47fr0"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 4,
+    "ram": 16
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "d9b96ee11344b556ac8fbe05b0e9d0bb30b4a461611b1b65d8c9d4e4d952924c"
+}
