@@ -32,7 +32,9 @@ def start_dns_proxy(addresses):
                 self.request.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
                 return
             try:
-                upstream = socket.create_connection((addresses[host], 443), timeout=30)
+                upstream = socket.create_connection(
+                    (addresses[host], int(port)), timeout=30
+                )
             except OSError:
                 self.request.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
                 return

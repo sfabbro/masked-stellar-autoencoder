@@ -1638,6 +1638,23 @@ STEPS["label-catalogues-tier1"] = dict(
 )
 
 
+# The AIP catalogues (S3 on port 9000) failed in tier 1 attempt 2 with "Tunnel
+# connection failed: 502": the tunnel admitted port 9000 but dialled 443 upstream (fixed
+# in canfar_dns_proxy.py). Fetch and prepare only those, beside the running tier 1.
+STEPS["label-catalogues-aip"] = dict(
+    run_id="label_catalogues_20261218_aip",
+    gpu=0,
+    ram=32,
+    cpu=8,
+    command=(
+        f'mkdir -p "$experiment_output" && "${{pixi_run[@]}}" {_LC} fetch shboost2024'
+        ' starhorse_spec2023 --workers 8 2>&1 | tee "$experiment_output/fetch.log";'
+        f' "${{pixi_run[@]}}" {_LC} prepare shboost2024 starhorse_spec2023'
+        ' 2>&1 | tee "$experiment_output/prepare.log"'
+    ),
+    files=[],
+)
+
 # Read-only audit of every HATS catalogue under /arc/projects/hats, the community tree
 # Pensus maintains (docs/hats-survey-audit-20261124.md): directory listings, small
 # metadata files, every partition footer, a stratified sample of partitions (with a
