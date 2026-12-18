@@ -20,7 +20,8 @@ Ready columns: ``source_id`` (int64) and ``gaia_release`` (``dr2``/``dr3``/
 ``dr4``, the release the id belongs to); for each label ``<std>``, its value
 and, as the catalogue gives them, ``<std>_p16`` / ``<std>_p84`` and
 ``e_<std>`` (1-sigma; half the 16-84 range when only percentiles are given);
-then the catalogue's own flag columns as ``native_<name>``. Label names:
+then the catalogue's own flag columns as ``native_<name>``. With ``file_column: true``
+each row also carries ``native_file``, the original file it came from. Label names:
 ``teff`` (K), ``logg``, ``fe_h``, ``m_h``, ``alpha_fe``, ``<x>_fe`` abundance
 ratios, ``age`` (Gyr), ``mass`` (Msun), ``radius`` (Rsun), ``lum`` (Lsun),
 ``dist`` (pc), ``ebv``, ``a0``, ``ag`` (mag), ``rv``, ``vsini`` (km/s),
@@ -458,6 +459,7 @@ def _dataset(column: str) -> tuple[str, int | None]:
 def prepare(
     name: str, entry: dict, root: Path = ROOT, *, rows: int = 2_000_000, log=print
 ) -> dict:
+    import pyarrow as pa
     import pyarrow.parquet as pq
 
     root = check_writable(root)
@@ -477,10 +479,14 @@ def prepare(
         old.unlink()
     cols, n_rows, k = native_columns(spec), 0, 0
     for p in paths:
+        rel = str(p.relative_to(original))
         for t in _read_batches(p, spec["format"], cols, rows):
-            pq.write_table(
-                to_ready(t, spec), ready / f"part-{k:05d}.parquet", compression="zstd"
-            )
+            out = to_ready(t, spec)
+            if spec.get("file_column"):  # which original file each row came from
+                out = out.append_column(
+                    "native_file", pa.array([rel] * out.num_rows).dictionary_encode()
+                )
+            pq.write_table(out, ready / f"part-{k:05d}.parquet", compression="zstd")
             n_rows, k = n_rows + t.num_rows, k + 1
         log(f"  {p.relative_to(original)}: {n_rows} rows so far")
     info = {"name": name, "category": entry.get("category"), "rows": n_rows,

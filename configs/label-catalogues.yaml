@@ -673,7 +673,10 @@ catalogues:
         dist: {value: dist50, p16: dist16, p84: dist84, scale: 1000.0}
         av: {value: AV50, p16: AV16, p84: AV84}
         age: {value: age50, p16: age16, p84: age84}
-      keep: [OBJECT, StarHorse_INPUTFLAGS, StarHorse_OUTPUTFLAGS, StarHorse_AGEFLAG,
+      # one file per input survey, each with its own object-id column (APOGEE_ID,
+      # sobject_id, obsid, OBJECT, ...; none for Gaia RVS): the survey is the file
+      file_column: true
+      keep: [GLON, GLAT, StarHorse_INPUTFLAGS, StarHorse_OUTPUTFLAGS, StarHorse_AGEFLAG,
              StarHorse_AGE_INOUT]
 
   # --- 3D dust ------------------------------------------------------------------------

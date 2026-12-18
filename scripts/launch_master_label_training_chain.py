@@ -1699,6 +1699,24 @@ STEPS["label-catalogues-starhorse-spec"] = dict(
     files=[],
 )
 
+# Tier-1 ready copies: the tier-1 job stopped after its fetch (three fetch failures
+# made the step exit before prepare). Fetch bayestar19 again (Dataverse redirects to
+# dvn-cloud-iqss), then build every ready copy up to 36 GB with today's code (which
+# writes the category), except shboost2024 (already built by label-catalogues-aip).
+STEPS["label-catalogues-tier1-prepare"] = dict(
+    run_id="label_catalogues_20261218_tier1_prepare",
+    gpu=0,
+    ram=32,
+    cpu=8,
+    command=(
+        f'mkdir -p "$experiment_output" && {{ "${{pixi_run[@]}}" {_LC} fetch bayestar19'
+        ' 2>&1 | tee "$experiment_output/fetch.log" || true; };'
+        f' "${{pixi_run[@]}}" {_LC} prepare --all --max-gb 36 --exclude shboost2024'
+        ' 2>&1 | tee "$experiment_output/prepare.log"'
+    ),
+    files=[],
+)
+
 # Read-only audit of every HATS catalogue under /arc/projects/hats, the community tree
 # Pensus maintains (docs/hats-survey-audit-20261124.md): directory listings, small
 # metadata files, every partition footer, a stratified sample of partitions (with a

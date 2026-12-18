@@ -163,6 +163,30 @@ def test_prepare_maps_percentiles_and_sigmas(tmp_path):
     assert list(out["native_flags"]) == [f"f{i}" for i in range(n)]
 
 
+def test_file_column_records_the_original_file(tmp_path):
+    # StarHorse spectroscopic: one file per survey, each with its own id column
+    spec = {
+        "format": "parquet",
+        "glob": ["*.parquet"],
+        "id": {"column": "DR3_source_id", "release": "dr3"},
+        "labels": {"teff": {"value": "teff50"}},
+        "file_column": True,
+    }
+    orig = tmp_path / "c" / "original"
+    orig.mkdir(parents=True)
+    for name, n, extra in (("APOGEE", 3, "APOGEE_ID"), ("GALAH", 2, "sobject_id")):
+        t = {"DR3_source_id": np.arange(n, dtype=np.int64), "teff50": np.ones(n)}
+        t[extra] = [f"{name}{i}" for i in range(n)]
+        pq.write_table(pa.table(t), orig / f"{name}.parquet")
+    info = L.prepare("c", {"ready": spec}, tmp_path, rows=2, log=lambda *a: None)
+    assert info["rows"] == 5
+    out = pq.read_table(tmp_path / "c" / "ready").to_pandas()
+    assert (
+        list(out["native_file"].astype(str))
+        == ["APOGEE.parquet"] * 3 + ["GALAH.parquet"] * 2
+    )
+
+
 def test_pow10_and_missing_sentinels():
     spec = {
         "id": {"column": "sid", "release": "dr3"},

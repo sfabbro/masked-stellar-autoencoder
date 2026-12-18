@@ -47,6 +47,7 @@ def addresses():
         "gaiaportal.ssdc.asi.it",
         "dataverse.harvard.edu",
         "dvn-cloud.s3.amazonaws.com",
+        "dvn-cloud-iqss.s3.amazonaws.com",
         "s3.data.aip.de",
         "vo.ari.uni-heidelberg.de",
         # Pixi release downloads (entrypoint installs Pixi when the image lacks it).
