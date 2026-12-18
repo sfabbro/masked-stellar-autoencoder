@@ -1,0 +1,22 @@
+{
+  "run_id": "label_catalogues_20261218_tier1_prepare",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/label_catalogues_20261218_tier1_prepare",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/label_catalogues_20261218_tier1_prepare",
+  "source_commit": "fe88fd4fffe35c60959ee254613777f007feb521",
+  "branch": "main",
+  "command": "mkdir -p \"$experiment_output\" && { \"${pixi_run[@]}\" python -u scripts/label_catalogues.py fetch bayestar19 2>&1 | tee \"$experiment_output/fetch.log\" || true; }; \"${pixi_run[@]}\" python -u scripts/label_catalogues.py prepare --all --max-gb 36 --exclude shboost2024 2>&1 | tee \"$experiment_output/prepare.log\"",
+  "utc": "2026-12-18T19:33:19.952321+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "e7xibmtk"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 8,
+    "ram": 32
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "030ea42fbe4d7deeedb2b22d038abdab78f2f432d4149bb9ff147b4f8fa549a8"
+}
