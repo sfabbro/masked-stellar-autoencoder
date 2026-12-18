@@ -127,6 +127,14 @@ within a step (the loader still runs long photometry-only stretches) and the fin
   periods, GBS v3 abundances. Almost all are keyed on DR3 ids: they reach DR4 through
   `dr4_dr3_neighbourhood` as the E(B−V) labels do.
 
+### 0.3c sensus (18 Dec)
+
+The user's decision: published stellar-parameter catalogues get their own project, **sensus**
+(sibling of pensus for photometry and zensus for redshifts/RVs), and MSA's label-building code
+moves there. Design: `docs/programme/sensus-design.md` (layers, measurement schema, calibration
+ladder, per-star consensus, releases, inventory by category, file-by-file code migration, open
+decisions). MSA keeps reading the current label master until the first sensus release.
+
 ### 0.4 Decisions
 
 Taken 9 Dec: the DR4 split rule above; wait for the Pensus cross-match (`/arc/projects/hats`)
