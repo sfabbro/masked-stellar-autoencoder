@@ -1685,6 +1685,20 @@ STEPS["label-catalogues-large"] = dict(
     files=[],
 )
 
+# Ready copy for StarHorse spectroscopic (originals fetched by label-catalogues-aip;
+# its mapping was added after that job's commit).
+STEPS["label-catalogues-starhorse-spec"] = dict(
+    run_id="label_catalogues_20261218_starhorse_spec",
+    gpu=0,
+    ram=16,
+    cpu=4,
+    command=(
+        f'mkdir -p "$experiment_output" && "${{pixi_run[@]}}" {_LC} prepare'
+        ' starhorse_spec2023 2>&1 | tee "$experiment_output/prepare.log"'
+    ),
+    files=[],
+)
+
 # Read-only audit of every HATS catalogue under /arc/projects/hats, the community tree
 # Pensus maintains (docs/hats-survey-audit-20261124.md): directory listings, small
 # metadata files, every partition footer, a stratified sample of partitions (with a
