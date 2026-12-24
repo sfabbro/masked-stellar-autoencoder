@@ -1751,6 +1751,26 @@ STEPS["hats-survey-audit-followup"] = dict(
     files=[],
 )
 
+# All The Stars (catalogues/labels/all_the_stars2026/original, one 35 GB parquet keyed on
+# Gaia DR4) on the msa-split-v1 TEST stars against surveys it does not train on, and next
+# to the v10 heads on the same stars (scripts/score_all_the_stars.py). CPU only. The run
+# stops with the file's column list if a column name is not recognised; add --set-column.
+STEPS["score-all-the-stars"] = dict(
+    run_id="all_the_stars_score_20261224",
+    gpu=0,
+    ram=64,
+    cpu=8,
+    command=(
+        "python -u scripts/score_all_the_stars.py --workers 6"
+        f" --predictions s2_flow={ROOT}distributional_heads_s2_v10_20261122/s2_predictions_flow.npz"
+        f" --predictions s1_all_ens={ROOT}likelihood_head_s1_v10_ens_20261122/s1_predictions.npz"
+        f" --competitor andrae2023={ROOT}{QA_V10}_stage/competitors/andrae2023.parquet"
+        f" --competitor shboost={ROOT}{QA_V10}_stage/competitors/shboost.parquet"
+        ' --out "$experiment_output"'
+    ),
+    files=[],
+)
+
 
 def pushed_head() -> tuple[str, str]:
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
