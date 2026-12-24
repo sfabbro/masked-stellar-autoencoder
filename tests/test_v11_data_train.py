@@ -14,10 +14,11 @@ pytest.importorskip("torchgaiaxp")
 from masked_stellar_autoencoder.v11.config import load_config  # noqa: E402
 from masked_stellar_autoencoder.v11.data import (  # noqa: E402
     HatsStream,
-    MicroBatcher,
     RowBlock,
+    ShuffleBuffer,
     StreamSpec,
     fit_scalers,
+    split_by_tokens,
     split_partition,
     split_unit,
 )
@@ -68,8 +69,8 @@ def _spec(sky, partitions=("FIT",), **kw):
         registry=REG,
         operator=op,
         read_batch_rows=128,
+        pack_rows=100,
         shuffle_rows=256,
-        tokens_per_microbatch=8000,
     )
     base.update(kw)
     return StreamSpec(**base)
@@ -127,38 +128,99 @@ def test_stream_is_reproducible_and_shards_workers(sky):
     assert not ids0 & ids1 and ids0 | ids1 == set(a["source_id"].tolist())
 
 
+def _token_rows(n, n_tokens, start=0):
+    vals = np.full((n, len(REG)), np.nan, np.float32)
+    vals[np.arange(len(REG)) < np.asarray(n_tokens)[:, None]] = 1.0
+    fi = np.zeros((n, 2), np.float32)
+    ids = np.arange(start, start + n)
+    return RowBlock(ids, np.zeros(n, np.uint8), vals, vals.copy(), fi, fi)
+
+
 def test_microbatches_respect_token_and_row_budgets():
-    rng = np.random.default_rng(0)
-    n, nb = 3000, len(REG)
-    vals = np.full((n, nb), np.nan, np.float32)
-    ntok = rng.integers(3, 140, n)
-    for i, k in enumerate(ntok):
-        vals[i, :k] = 1.0
-    blk = RowBlock(
-        np.arange(n),
-        np.zeros(n, np.uint8),
-        vals,
-        vals.copy(),
-        np.zeros((n, 2), np.float32),
-        np.zeros((n, 2), np.float32),
-    )
-    mb = MicroBatcher(
-        [16, 32, 64, 128, 160],
-        tokens=4096,
-        shuffle_rows=500,
-        rng=rng,
-        n_bands=nb,
-        max_rows=100,
-    )
-    out = []
-    for i in range(0, n, 250):
-        out.extend(mb.add(blk.take(np.arange(i, min(i + 250, n)))))
-    out.extend(mb.flush())
-    seen = np.concatenate([o.source_id for o in out])
+    n = 3000
+    step = _token_rows(n, np.random.default_rng(0).integers(3, 140, n)).to_torch()
+    out = split_by_tokens(step, [16, 32, 64, 128, 160], tokens=4096, max_rows=100)
+    seen = torch.cat([o["source_id"] for o in out])
     assert sorted(seen.tolist()) == list(range(n))
     for o in out:
-        assert len(o) <= 100
-        assert len(o) * o.n_tokens().max() <= 4096 + 160  # padded tokens within budget
+        k = torch.isfinite(o["values"]).sum(1)
+        assert len(k) <= 100
+        assert len(k) * int(k.max()) <= 4096
+
+
+def test_packs_keep_the_mix_of_long_and_short_rows():
+    """Every pack holds long (XP) and short rows in the share of the stream."""
+    rng = np.random.default_rng(2)
+    buf = ShuffleBuffer(pack_rows=500, shuffle_rows=2000, rng=rng)
+    packs, n = [], 20_000
+    for lo in range(0, n, 250):
+        blk = _token_rows(250, np.where(rng.random(250) < 0.12, 130, 12), lo)
+        packs.extend(buf.add(blk))
+    packs.extend(buf.flush())
+    assert sorted(np.concatenate([p.source_id for p in packs]).tolist()) == list(
+        range(n)
+    )
+    assert {len(p) for p in packs} == {500}
+    share = np.asarray([(p.n_tokens() > 100).mean() for p in packs])
+    assert share.min() > 0.05 and share.max() < 0.20
+
+
+def test_resumed_epoch_skips_finished_partitions(sky):
+    """A run stopped inside an epoch goes on with the sky it has not seen."""
+    spec = _spec(sky, interleave=1, pack_rows=50, shuffle_rows=50)
+    stream, first, done = HatsStream(spec), [], []
+    for pack in stream:
+        first += pack["source_id"].tolist()
+        done += [tuple(x) for x in pack["partitions_done"].tolist()]
+        if len(done) == 2:  # checkpoint: two of the three partitions are finished
+            break
+    again = HatsStream(spec)
+    again.set_epoch(0, done)
+    rest = torch.cat([p["source_id"] for p in again]).tolist()
+    want = set(sky["source_id"][sky["partition"] == 0])
+    assert len(set(first) & set(rest)) <= 50 + 2 * 128  # only the open partition
+    assert len(want - set(first) - set(rest)) <= 50  # rows left in the buffer
+    assert len(set(rest)) < 0.5 * len(want)
+
+
+def test_sky_sample_takes_every_partition_evenly(sky):
+    rows, _ = _collect(HatsStream(_spec(sky, rows_per_partition=40)))
+    pixel = rows["source_id"].numpy() >> 57  # order-1 pixel
+    assert np.unique(pixel, return_counts=True)[1].tolist() == [40, 40, 40]
+
+
+def test_xp_tree_with_another_partitioning_joins_the_same_stars(sky, tmp_path):
+    """The XP tree as one order-0 file: the same coefficients on the same stars."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from masked_stellar_autoencoder.v11.data import hats_partitions, partition_files
+
+    root = tmp_path / "xp0"
+    files = [
+        f
+        for o, p in hats_partitions(sky["xp"])
+        for f in partition_files(sky["xp"], o, p)
+    ]
+    out = root / "dataset/Norder=0/Dir=0/Npix=0.parquet"
+    out.parent.mkdir(parents=True)
+    pq.write_table(pa.concat_tables([pq.read_table(f) for f in files]), out)
+    (root / "partition_info.csv").write_text("Norder,Npix\n0,0\n")
+    a, _ = _collect(HatsStream(_spec(sky)))
+    b, _ = _collect(HatsStream(_spec(sky, trees=[(sky["anchor"], None), (root, None)])))
+    ia, ib = a["source_id"].argsort(), b["source_id"].argsort()
+    torch.testing.assert_close(a["values"][ia], b["values"][ib], equal_nan=True)
+    out.unlink()  # still listed in partition_info.csv
+    trees = [(sky["anchor"], None), (root, ["bp_coefficients"])]
+    with pytest.raises(FileNotFoundError, match="has no file"):
+        list(HatsStream(_spec(sky, trees=trees, allow_missing_bands=True)))
+
+
+def test_bands_without_a_column_fail(sky):
+    """Survey tags that do not match the tree must not train on Gaia alone."""
+    reader = ContractReader(REG, "gaia_master_v2", allow_unverified=True)
+    with pytest.raises(ValueError, match="no tree has the columns of"):
+        HatsStream(_spec(sky, reader=reader, operator=None))
 
 
 def test_scalers_are_robust_and_cover_every_band(sky):

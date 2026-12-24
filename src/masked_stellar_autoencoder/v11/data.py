@@ -6,7 +6,10 @@ Layout. Every input is a tree with the HATS partition layout of
 ``dataset/Norder=k/Dir=d/Npix=n.parquet`` or an ``Npix=n/`` directory). The first tree
 is the *anchor* (one row per object: Gaia DR3, or the xmatcher master); the others
 (``dr3_xp_continuous``, re-partitioned Gaia-keyed survey tables, ...) are joined to it
-on ``source_id`` inside the same partition. The assignment
+on ``source_id``. A tree may be partitioned at other orders than the anchor: the
+partitions that cover an anchor partition are read. A tree that lists a partition but
+does not hold its file is an error, and so is a contract band whose column is in no tree
+(``data.allow_missing_bands`` admits it). The assignment
 (``/arc/projects/astroai/msa/runs/msa_split_v1/assignment/Norder=k/Dir=d/Npix=n.parquet``:
 ``source_id, partition, group_id, input_class``) is joined the same way, so nothing
 depends on row order.
@@ -22,20 +25,30 @@ interleaves ``interleave_partitions`` of them. A partition is read in chunks of
 ``read_batch_rows`` anchor rows; the matching rows of each secondary tree are read as a
 contiguous row range (HATS trees share the ``_healpix_29`` order, so ranges advance;
 an out-of-order tree is still read correctly, with a re-open counted as a rewind).
-Rows go to a shuffle buffer, then to buckets by token count, and leave as micro-batches
-of about ``tokens_per_microbatch`` tokens (many short photometry-only rows, fewer long
-XP rows), which bounds activation memory independently of the row mix.
+Rows go through a shuffle buffer and leave in packs of ``pack_rows`` rows whose mix of
+input classes is the sky's. The trainer builds a step from packs of all workers and only
+then splits it by token count (:func:`split_by_tokens`), so memory is bounded without
+sorting the stars of different steps by class.
+
+Position. Each pack lists the partitions its worker has finished
+(``partitions_done``). The trainer stores them in the checkpoint and passes them to
+:meth:`HatsStream.set_epoch`, so a resumed run continues the epoch instead of repeating
+its first partitions. Partitions that were open at the checkpoint are read again; of
+finished ones, the rows still in a shuffle buffer (at most ``shuffle_buffer_rows`` per
+worker) are not.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
 import torch
 
+from masked_stellar_autoencoder.data.gaia_dr4 import overlapping
 from masked_stellar_autoencoder.data.msa_split import (  # noqa: F401  (re-exported)
     REC_SALT64,
     SALT64,
@@ -85,6 +98,15 @@ def partition_files(root: str | Path, order: int, npix: int) -> list[Path]:
         if f.is_file():
             return [f]
     return []
+
+
+def _listed_files(root: str | Path, order: int, npix: int) -> list[Path]:
+    files = partition_files(root, order, npix)
+    if not files:
+        raise FileNotFoundError(
+            f"{root}: Norder={order} Npix={npix} is in partition_info.csv but has no file"
+        )
+    return files
 
 
 class ForwardReader:
@@ -279,66 +301,67 @@ def assemble(
     )
 
 
-# ---------------------------------------------------------------- micro-batches
+# ---------------------------------------------------------------- packs, micro-batches
 
 
-class MicroBatcher:
-    """Shuffle buffer + token-count buckets -> micro-batches of ~``tokens`` tokens and
-    at most ``max_rows`` rows (the latent stack costs the same per row whatever its
-    token count, so rows bound memory too)."""
+class ShuffleBuffer:
+    """Rows in, shuffled packs of ``pack_rows`` rows out."""
 
-    def __init__(
-        self,
-        edges: list[int],
-        tokens: int,
-        shuffle_rows: int,
-        rng: np.random.Generator,
-        n_bands: int,
-        max_rows: int | None = None,
-    ):
-        self.edges = np.asarray(list(edges) + [max(n_bands, edges[-1])], np.int64)
-        self.caps = np.maximum(tokens // self.edges, 1)
-        if max_rows is not None:
-            self.caps = np.minimum(self.caps, max_rows)
-        self.shuffle_rows = shuffle_rows
+    def __init__(self, pack_rows: int, shuffle_rows: int, rng: np.random.Generator):
+        self.pack_rows = pack_rows
+        self.shuffle_rows = max(shuffle_rows, pack_rows)
         self.rng = rng
         self.buffer: list[RowBlock] = []
         self.buffered = 0
-        self.buckets: list[list[RowBlock]] = [[] for _ in self.edges]
-        self.counts = np.zeros(len(self.edges), np.int64)
 
     def add(self, block: RowBlock):
         self.buffer.append(block)
         self.buffered += len(block)
         if self.buffered >= self.shuffle_rows:
-            yield from self._drain()
-
-    def _drain(self):
-        if not self.buffer:
-            return
-        blk = RowBlock.concat(self.buffer)
-        self.buffer, self.buffered = [], 0
-        blk = blk.take(self.rng.permutation(len(blk)))
-        b = np.searchsorted(self.edges, blk.n_tokens(), side="left").clip(
-            max=len(self.edges) - 1
-        )
-        for i in np.unique(b):
-            self.buckets[i].append(blk.take(np.nonzero(b == i)[0]))
-            self.counts[i] += int((b == i).sum())
-            while self.counts[i] >= self.caps[i]:
-                allb = RowBlock.concat(self.buckets[i])
-                cap = int(self.caps[i])
-                yield allb.take(np.arange(cap))
-                rest = allb.take(np.arange(cap, len(allb)))
-                self.buckets[i] = [rest] if len(rest) else []
-                self.counts[i] = len(rest)
+            yield from self._drain(self.shuffle_rows // 2)
 
     def flush(self):
-        yield from self._drain()
-        for i, parts in enumerate(self.buckets):
-            if parts:
-                yield RowBlock.concat(parts)
-            self.buckets[i], self.counts[i] = [], 0
+        yield from self._drain(0)
+
+    def _drain(self, keep: int):
+        """Emit packs until at most ``keep`` rows are left (0 also emits a short pack)."""
+        if not self.buffered:
+            return
+        blk = RowBlock.concat(self.buffer)
+        blk = blk.take(self.rng.permutation(len(blk)))
+        lo = 0
+        while len(blk) - lo >= self.pack_rows and len(blk) - lo > keep:
+            yield blk.take(slice(lo, lo + self.pack_rows))
+            lo += self.pack_rows
+        rest = blk.take(slice(lo, None))
+        if keep == 0 and len(rest):
+            yield rest
+            rest = rest.take(slice(0, 0))
+        self.buffer, self.buffered = ([rest] if len(rest) else []), len(rest)
+
+
+def split_by_tokens(
+    batch: dict[str, torch.Tensor],
+    edges: list[int],
+    tokens: int,
+    max_rows: int | None = None,
+) -> list[dict[str, torch.Tensor]]:
+    """Split the rows of one step into micro-batches of similar token count: at most
+    ``tokens`` tokens after padding to the bucket edge and at most ``max_rows`` rows (the
+    latent stack costs the same per row whatever its token count, so rows bound memory
+    too)."""
+    n_bands = batch["values"].shape[1]
+    full = sorted(set(edges) | {max(n_bands, edges[-1])})
+    e = torch.as_tensor(full, device=batch["values"].device)
+    bucket = torch.searchsorted(e, torch.isfinite(batch["values"]).sum(1))
+    out = []
+    for i, edge in enumerate(full):
+        rows = (bucket == i).nonzero(as_tuple=True)[0]
+        cap = max(tokens // edge, 1)
+        if max_rows is not None:
+            cap = min(cap, max_rows)
+        out += [{k: v[r] for k, v in batch.items()} for r in rows.split(cap) if len(r)]
+    return out
 
 
 # ---------------------------------------------------------------- the stream
@@ -356,17 +379,17 @@ class StreamSpec:
     rec_sample_rate: float = 1.0
     read_batch_rows: int = 16384
     interleave: int = 4
+    pack_rows: int = 8192
     shuffle_rows: int = 65536
-    tokens_per_microbatch: int = 1_048_576
-    max_rows_per_microbatch: int | None = None
-    bucket_edges: list[int] = field(default_factory=lambda: [16, 32, 64, 128, 160, 224])
+    rows_per_partition: int | None = None  # a sample over the sky, never for training
+    allow_missing_bands: bool = False
     limit_partitions: int | None = None
     seed: int = 0
     shuffle: bool = True
 
 
 class HatsStream(torch.utils.data.IterableDataset):
-    """Iterable of micro-batches (dicts of CPU tensors) over one epoch."""
+    """Iterable of packs (dicts of CPU tensors) over one epoch."""
 
     def __init__(self, spec: StreamSpec):
         super().__init__()
@@ -377,11 +400,24 @@ class HatsStream(torch.utils.data.IterableDataset):
         if spec.limit_partitions:
             parts = parts[: spec.limit_partitions]
         self.partitions = parts
+        self.done: set[tuple[int, int]] = set()
+        self._tree_partitions = [hats_partitions(r) for r, _ in spec.trees[1:]]
         self.stats = {"rows_read": 0, "rows_selected": 0, "rewinds": 0, "partitions": 0}
         self._columns = self._resolve_columns()
+        self.missing_bands = spec.reader.unmapped(
+            {c for cols in self._columns for c in cols}
+        )
+        if self.missing_bands and not spec.allow_missing_bands:
+            raise ValueError(
+                f"{spec.reader.name}: no tree has the columns of {len(self.missing_bands)} "
+                f"bands ({', '.join(self.missing_bands[:8])}, ...); fix the contract or its "
+                "survey tags, restrict data.bands, or set data.allow_missing_bands: true"
+            )
 
-    def set_epoch(self, epoch: int) -> None:
+    def set_epoch(self, epoch: int, done=()) -> None:
+        """Start ``epoch``, without the partitions ``done`` [(order, npix), ...]."""
         self.epoch = int(epoch)
+        self.done = {(int(o), int(p)) for o, p in done}
 
     def _resolve_columns(self) -> list[list[str] | None]:
         """Per tree: the contract columns it holds (from the parquet schema of its first
@@ -431,15 +467,19 @@ class HatsStream(torch.utils.data.IterableDataset):
         a_ids, a_ord = _sorted_index(at.column("source_id").to_numpy())
         a_part = at.column("partition").to_numpy()[a_ord]
         a_cls = at.column("input_class").to_numpy()[a_ord]
-        anchor_files = partition_files(spec.trees[0][0], order, npix)
-        if not anchor_files:
-            return
+        anchor_files = _listed_files(spec.trees[0][0], order, npix)
         anchor = ForwardReader(anchor_files, self._columns[0], spec.read_batch_rows)
         secondaries = []
-        for (root, _), cols in zip(spec.trees[1:], self._columns[1:], strict=True):
-            files = partition_files(root, order, npix)
+        for (root, _), cols, listed in zip(
+            spec.trees[1:], self._columns[1:], self._tree_partitions, strict=True
+        ):
+            files = [
+                f
+                for o, p in overlapping(listed, order, npix)
+                for f in _listed_files(root, o, p)
+            ]
             if not files:
-                continue
+                continue  # the survey does not reach this part of the sky
             ids = (
                 pa.concat_tables(
                     [pq.read_table(f, columns=["source_id"]) for f in files]
@@ -452,7 +492,14 @@ class HatsStream(torch.utils.data.IterableDataset):
                 (ForwardReader(files, cols, spec.read_batch_rows), s_ids, s_pos)
             )
         g_col = spec.reader.g_mag_column()
-        for lo in range(0, anchor.n_rows, spec.read_batch_rows):
+        starts = list(range(0, anchor.n_rows, spec.read_batch_rows))
+        cap, taken = spec.rows_per_partition, 0
+        if cap is not None:  # start anywhere, so that no partition edge is preferred
+            k = np.random.default_rng([spec.seed, order, npix]).integers(len(starts))
+            starts = starts[k:] + starts[:k]
+        for lo in starts:
+            if cap is not None and taken >= cap:
+                break
             hi = min(lo + spec.read_batch_rows, anchor.n_rows)
             t = anchor.read(lo, hi)
             sid = t.column("source_id").to_numpy()
@@ -469,6 +516,9 @@ class HatsStream(torch.utils.data.IterableDataset):
             if not sel.any():
                 continue
             idx = np.nonzero(sel)[0]
+            if cap is not None:
+                idx = idx[: cap - taken]
+                taken += len(idx)
             t = t.take(pa.array(idx))
             sid = sid[idx]
             cls = a_cls[pos[idx]]
@@ -510,40 +560,49 @@ class HatsStream(torch.utils.data.IterableDataset):
         if self.spec.shuffle:
             rng = np.random.default_rng([self.spec.seed, self.epoch])
             parts = [parts[i] for i in rng.permutation(len(parts))]
-        return parts[worker::n_workers]
+        return [p for p in parts if p not in self.done][worker::n_workers]
 
-    def blocks(self, worker: int = 0, n_workers: int = 1):
-        """Row blocks of this worker's partitions, ``interleave`` partitions at a time."""
-        parts = self._my_partitions(worker, n_workers)
-        k = self.spec.interleave
-        for i in range(0, len(parts), k):
-            gens = [self.iter_partition(o, p) for o, p in parts[i : i + k]]
-            while gens:
-                alive = []
-                for g in gens:
-                    blk = next(g, None)
-                    if blk is not None:
-                        yield blk
-                        alive.append(g)
-                gens = alive
+    def blocks(self, worker: int = 0, n_workers: int = 1, finished: list | None = None):
+        """Row blocks of this worker's partitions, ``interleave`` partitions at a time.
+        A partition read to its end is appended to ``finished``."""
+        todo = iter(self._my_partitions(worker, n_workers))
+        live = [
+            (op, self.iter_partition(*op)) for op in islice(todo, self.spec.interleave)
+        ]
+        while live:
+            nxt = []
+            for op, g in live:
+                blk = next(g, None)
+                if blk is not None:
+                    yield blk
+                    nxt.append((op, g))
+                    continue
+                if finished is not None:
+                    finished.append(op)
+                nxt += [(new, self.iter_partition(*new)) for new in islice(todo, 1)]
+            live = nxt
 
     def __iter__(self):
         info = torch.utils.data.get_worker_info()
         worker, n_workers = (0, 1) if info is None else (info.id, info.num_workers)
         rng = np.random.default_rng([self.spec.seed, self.epoch, worker, 7])
-        mb = MicroBatcher(
-            self.spec.bucket_edges,
-            self.spec.tokens_per_microbatch,
-            self.spec.shuffle_rows if self.spec.shuffle else 1,
-            rng,
-            len(self.spec.registry),
-            self.spec.max_rows_per_microbatch,
+        buf = ShuffleBuffer(
+            self.spec.pack_rows, self.spec.shuffle_rows if self.spec.shuffle else 1, rng
         )
-        for blk in self.blocks(worker, n_workers):
-            for out in mb.add(blk):
-                yield out.to_torch()
-        for out in mb.flush():
-            yield out.to_torch()
+        finished: list[tuple[int, int]] = []
+
+        def packs(blocks):
+            for blk in blocks:
+                out = blk.to_torch()
+                out["partitions_done"] = torch.tensor(finished, dtype=torch.int64).view(
+                    -1, 2
+                )
+                finished.clear()
+                yield out
+
+        for blk in self.blocks(worker, n_workers, finished):
+            yield from packs(buf.add(blk))
+        yield from packs(buf.flush())
 
 
 # ---------------------------------------------------------------- scalers

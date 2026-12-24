@@ -23,6 +23,7 @@ filter-integral quantities are computed by :mod:`masked_stellar_autoencoder.v11.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -483,6 +484,18 @@ class ContractReader:
             cols.add(xp["g_mag"])
         return sorted(cols if available is None else cols & set(available))
 
+    def unmapped(self, available: set[str]) -> list[str]:
+        """Bands of the contract for which ``available`` holds no value column (all XP
+        coefficients count as one, ``xp``)."""
+        no_xp = (
+            self.use_xp and self.contract["xp"]["coefficients"]["bp"] not in available
+        )
+        return ["xp"] * no_xp + [
+            self.registry.bands[bi].name
+            for bi, specs, _, _ in self.plan
+            if not any(s.get("value", s.get("flux_nmgy")) in available for s in specs)
+        ]
+
     def _spec_values(self, table, s: dict, n: int):
         names = set(table.column_names)
         main = s.get("value", s.get("flux_nmgy"))
@@ -545,7 +558,7 @@ class ContractReader:
         errors = np.full((n, len(reg)), np.nan, np.float32)
         names = set(table.column_names)
         counts: dict[str, int] = {}
-        squal_cache: dict[tuple, np.ndarray] = {}
+        squal_cache: dict[str, np.ndarray] = {}
         for bi, specs, squal, verified in self.plan:
             band = reg.bands[bi]
             touched = [s for s in specs if s.get("value", s.get("flux_nmgy")) in names]
@@ -557,7 +570,7 @@ class ContractReader:
                     f"({touched[0].get('value')}); check them and set verified, or "
                     "set data.allow_unverified_columns: true"
                 )
-            key = tuple(sorted(r["column"] + r["rule"] for r in squal))
+            key = json.dumps(squal, sort_keys=True, default=str)
             if key not in squal_cache:
                 ok = np.ones(n, bool)
                 for r in squal:

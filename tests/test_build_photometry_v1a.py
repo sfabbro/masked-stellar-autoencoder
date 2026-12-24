@@ -533,6 +533,7 @@ def test_v11_loader_reads_the_tree(sky, tmp_path):
         registry=reg,
         operator=None,
         shuffle=False,
+        allow_missing_bands=True,  # no Gaia columns in this tree
     )
     blocks = list(HatsStream(spec).blocks())
     got = np.concatenate([b.source_id for b in blocks])

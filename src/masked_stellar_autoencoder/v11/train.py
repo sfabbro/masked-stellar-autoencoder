@@ -22,7 +22,13 @@ import torch
 import yaml
 
 from .config import PretrainConfig
-from .data import HatsStream, StreamSpec, fit_scalers, scaler_arrays
+from .data import (
+    HatsStream,
+    StreamSpec,
+    fit_scalers,
+    scaler_arrays,
+    split_by_tokens,
+)
 from .filters import FilterOperator, build_operator, select_fi_bands
 from .losses import (
     FilterIntegralLoss,
@@ -144,10 +150,9 @@ def make_stream(
         rec_sample_rate=d.rec_sample_rate,
         read_batch_rows=d.read_batch_rows,
         interleave=d.interleave_partitions,
+        pack_rows=-(-cfg.train.batch_rows // max(d.workers, 1)),
         shuffle_rows=d.shuffle_buffer_rows,
-        tokens_per_microbatch=d.tokens_per_microbatch,
-        max_rows_per_microbatch=d.max_rows_per_microbatch,
-        bucket_edges=d.bucket_edges,
+        allow_missing_bands=d.allow_missing_bands,
         limit_partitions=d.limit_partitions,
         seed=cfg.run.seed if seed is None else seed,
         shuffle=shuffle,
@@ -231,6 +236,7 @@ class Pretrainer:
         self.step = 0
         self.rows_seen = 0
         self.epoch = 0
+        self.epoch_done: list[tuple[int, int]] = []  # partitions finished this epoch
         self.gen = torch.Generator(device=self.device)
         self.gen.manual_seed(cfg.run.seed + 1)
         self.metrics_path = self.out / "metrics.jsonl"
@@ -256,16 +262,24 @@ class Pretrainer:
             )
         return [(t.path, t.columns) for t in d.trees], d.assignment
 
-    def stream(self, partitions, shuffle=True, seed=None) -> HatsStream:
+    def stream(self, partitions, seed=None) -> HatsStream:
         return make_stream(
             self.cfg,
             self.comp,
             partitions,
-            shuffle=shuffle,
             seed=seed,
             trees=self.trees,
             assignment=self.assignment,
         )
+
+    def sky_sample(self, partitions, seed, rows: int, n_partitions: int) -> HatsStream:
+        """A stream of about ``rows`` rows taken evenly from ``n_partitions`` partitions
+        drawn over the sky, the same ones at every call."""
+        stream = self.stream(partitions, seed=seed)
+        stream.spec.rows_per_partition = -(
+            -rows // min(n_partitions, len(stream.partitions))
+        )
+        return stream
 
     def loader(self, stream, workers=None):
         w = self.cfg.data.workers if workers is None else workers
@@ -284,8 +298,11 @@ class Pretrainer:
         if path.exists():
             scalers = json.loads(path.read_text())
         else:
-            stream = self.stream(
-                self.cfg.data.train_partitions, seed=self.cfg.run.seed + 17
+            stream = self.sky_sample(
+                self.cfg.data.train_partitions,
+                self.cfg.run.seed + 17,
+                sc.fit_rows,
+                sc.sky_partitions,
             )
             scalers = fit_scalers(
                 self.loader(stream), self.comp.registry, sc.fit_rows, sc.min_count
@@ -388,11 +405,12 @@ class Pretrainer:
         return {k: v.to(self.device, non_blocking=True) for k, v in mb.items()}
 
     def _next_step_batches(self, it_holder):
-        rows, mbs = 0, []
+        """One step: packs of all workers, moved to the device and split by token count."""
+        rows, packs = 0, []
         empty_epochs = 0
         while rows < self.cfg.train.batch_rows:
             try:
-                mb = next(it_holder["it"])
+                pack = next(it_holder["it"])
             except StopIteration:
                 if it_holder["yielded"] == 0:
                     empty_epochs += 1
@@ -401,14 +419,23 @@ class Pretrainer:
                             "the training stream yields no rows"
                         ) from None
                 self.epoch += 1
+                self.epoch_done = []
                 it_holder["stream"].set_epoch(self.epoch)
                 it_holder["it"] = iter(self.loader(it_holder["stream"]))
                 it_holder["yielded"] = 0
                 continue
             it_holder["yielded"] += 1
-            mbs.append(self._to_device(mb))
-            rows += len(mb["source_id"])
-        return mbs, rows
+            self.epoch_done += [tuple(x) for x in pack.pop("partitions_done").tolist()]
+            packs.append(self._to_device(pack))
+            rows += len(pack["source_id"])
+        return self.micro_batches(packs), rows
+
+    def micro_batches(self, packs: list[dict]) -> list[dict]:
+        d = self.cfg.data
+        step = {k: torch.cat([p[k] for p in packs]) for k in packs[0]}
+        return split_by_tokens(
+            step, d.bucket_edges, d.tokens_per_microbatch, d.max_rows_per_microbatch
+        )
 
     def train_step(self, mbs) -> dict:
         model = self.comp.model
@@ -451,16 +478,27 @@ class Pretrainer:
         ) / max(rows, 1)
         return out
 
+    def _eval_batches(self, stream):
+        rows = 0
+        for pack in self.loader(stream, workers=0):
+            pack.pop("partitions_done")
+            yield from self.micro_batches([self._to_device(pack)])
+            rows += len(pack["source_id"])
+            if rows >= self.cfg.train.eval_rows:
+                break
+
     @torch.no_grad()
     def evaluate(self) -> dict:
         """REC-DEV: masked NLL with fixed masks, XP-hidden XP reconstruction, and the
-        filter-integral calibration residuals."""
+        filter-integral calibration residuals, on the same stars over the whole sky at
+        every call."""
         model = self.comp.model
         model.eval()
-        stream = self.stream(
+        stream = self.sky_sample(
             self.cfg.data.eval_partitions,
-            shuffle=False,
-            seed=self.cfg.masking.eval_seed,
+            self.cfg.masking.eval_seed,
+            self.cfg.train.eval_rows,
+            self.cfg.train.eval_sky_partitions,
         )
         gen = torch.Generator(device=self.device)
         gen.manual_seed(self.cfg.masking.eval_seed)
@@ -469,8 +507,7 @@ class Pretrainer:
         resid_hidden = []
         fi_res = []
         rows = 0
-        for mb in self.loader(stream, workers=0):
-            mb = self._to_device(mb)
+        for mb in self._eval_batches(stream):
             plan = sample_masks(mb["values"], self.groups, self.cfg.masking, gen)
             v_s, e_s = model.scale_inputs(mb["values"], mb["errors"])
             z = model.encode_scaled(v_s, e_s, plan.visible).float()
@@ -504,8 +541,6 @@ class Pretrainer:
             if self.comp.fi is not None:
                 fi_res.append(self._fi_residuals(mb))
             rows += len(mb["source_id"])
-            if rows >= self.cfg.train.eval_rows:
-                break
         out = {f"dev_rec_{k}": sums[k] / max(counts[k], 1) for k in sums}
         out.update({f"dev_n_{k}": counts[k] for k in counts})
         out["dev_rows"] = rows
@@ -554,6 +589,7 @@ class Pretrainer:
             "step": self.step,
             "rows_seen": self.rows_seen,
             "epoch": self.epoch,
+            "epoch_done": self.epoch_done,
             "config": self.cfg.to_dict(),
             "band_names": list(self.comp.registry.names),
             "contract_version": self.comp.registry.version,
@@ -602,6 +638,7 @@ class Pretrainer:
                 else st["generator"]
             )
         self.step, self.rows_seen, self.epoch = st["step"], st["rows_seen"], st["epoch"]
+        self.epoch_done = list(st.get("epoch_done", []))
 
     # ------------------------------------------------------------ run
     def log(self, rec: dict) -> None:
@@ -656,7 +693,7 @@ class Pretrainer:
             else min(cfg.total_steps, cfg.train.max_steps)
         )
         stream = self.stream(cfg.data.train_partitions)
-        stream.set_epoch(self.epoch)
+        stream.set_epoch(self.epoch, self.epoch_done)
         holder = {"stream": stream, "it": iter(self.loader(stream)), "yielded": 0}
         last: dict = {}
         t0 = time.time()

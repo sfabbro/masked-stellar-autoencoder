@@ -161,13 +161,23 @@ gradient. BP−RP^syn is torchgaiaxp's `DR3_Gaia_Vega` BP and RP from the same c
 | REC-DEV | partition DEV | evaluation, early stopping (`eval_partitions: [DEV]`) |
 | nested REC sample | `unit(source_id, "msa-rec-v1") < rate` | optional (`rec_sample_rate`) |
 
-- Trees with the `gaia/dr3` HATS layout; the first is the anchor, the others are joined on
-  `source_id` inside the same partition; the msa-split-v1 assignment
+- HATS trees; the first is the anchor, the others are joined on `source_id`. A secondary tree
+  may be partitioned at other orders than the anchor (the partitions covering an anchor
+  partition are read). A partition listed in `partition_info.csv` without its file is an
+  error, and so is a contract band whose column is in no tree
+  (`data.allow_missing_bands: true` admits it). The msa-split-v1 assignment
   (`/arc/projects/astroai/msa/runs/msa_split_v1/assignment`) is joined the same way. An
   anchor row missing from the assignment fails.
-- Each worker takes an epoch-shuffled share of the partitions, interleaves 4 of them, reads
+- Each worker takes an epoch-shuffled share of the partitions, keeps 4 of them open, reads
   16k-row chunks and the matching secondary row ranges; rows pass a shuffle buffer and leave
-  in token-count buckets as micro-batches of ≤ 512k tokens and ≤ 8192 rows. No row cap.
+  in packs with the sky's mix of input classes. The trainer builds a step from packs of all
+  workers and splits it by token count into micro-batches of ≤ 512k tokens and ≤ 8192 rows.
+  No row cap.
+- The checkpoint stores the partitions finished in the current epoch; a resumed run continues
+  with the others. Partitions open at the checkpoint are read again, and the rows left in the
+  shuffle buffers (≤ `shuffle_buffer_rows` per worker) are lost.
+- Scalers (`scalers.sky_partitions`) and DEV metrics (`train.eval_sky_partitions`) use rows
+  taken evenly from 256 partitions over the sky, the same ones at every call.
 - The loader computes the observed-XP synthetic fluxes `a'·c_norm` and their exact variances
   per filter-integral band (CPU, from the packed correlations), so the GPU never sees the
   2×1485 correlations.
@@ -240,7 +250,10 @@ workers, a 2,000-step schedule (warm-up 200) run in wall-limited segments.
   wall time (16-latent step 250 ≈ 32-latent step 172) this short pilot does not decide
   between them: keep 32 until a matched wall-clock run says otherwise.
 - Steps alternate between photometry-only and XP-heavy compositions (`xp_row_frac` 0 for
-  > 100 consecutive steps, then up to 1.0): the token buckets leave the loader in runs.
+  > 100 consecutive steps, then up to 1.0): the token buckets left the loader in runs.
+  Changed since (§7): steps are filled before they are split by token count. This pilot's
+  second segment also reread the partitions of the first, and its DEV rows came from the
+  first few partitions, so its DEV numbers are not comparable with later runs.
 - Training losses (l32, step 25 → 725): photometry NLL 7.7 → −0.32, XP 2.0 → 1.68, `sed`
   3.4 → −0.08, `phot` 10.3 → 0.38, `calibrate` −2.0 → −2.55; gradient norms 30–500
   (always clipped at 1).
@@ -264,8 +277,9 @@ workers, a 2,000-step schedule (warm-up 200) run in wall-limited segments.
   covariance, band selection, packaged vs SVO agreement, zero-point and colour-term
   recovery from zero, mode gradients.
 - `tests/test_v11_data_train.py`: split hash test vectors, partition selection and reserved
-  exclusion, join correctness with shuffled XP rows, worker sharding, budgets, scalers,
-  smoke training with resume, checkpoint into a longer band list.
+  exclusion, join correctness with shuffled XP rows and with another partitioning, missing
+  files and columns, worker sharding, class mix of packs, budgets, resumed epochs, sky
+  samples, scalers, smoke training with resume, checkpoint into a longer band list.
 - Smoke (`configs/pretrain-v11-smoke.yaml`, 6,000 synthetic stars, 60 steps, CPU 2 threads,
   46 s): reconstruction NLL 6.5 → 1.0 (photometry), 6.1 → 4.9 (XP); `sed` 2.8 → 1.0; `phot`
   11.8 → 3.1; DEV photometry NLL 2.7 → 0.86. Fitted zero points of the high-S/N bands match
@@ -276,10 +290,9 @@ workers, a 2,000-step schedule (warm-up 200) run in wall-limited segments.
 
 - v1a has no 2MASS until the master's designation join; the master needs xmatcher entries
   for ATLAS and CFIS, VHS Y and VVVX Z/Y columns, and a check of the J-PLUS array order.
-- Before the full pass: mix token buckets within each step; find the two thirds of the
-  step outside the latent stack (profile; per-micro-batch host syncs, the dense XP decode
-  of the `sed` term, `torch.compile`, fused AdamW); `PYTORCH_CUDA_ALLOC_CONF=
-  expandable_segments:True`. At the measured rate one pass needs 71 slice-hours: use a
+- Before the full pass: find the two thirds of the step outside the latent stack (profile;
+  per-micro-batch host syncs, the dense XP decode of the `sed` term, `torch.compile`, fused
+  AdamW); `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`. At the measured rate one pass needs 71 slice-hours: use a
   larger GPU or data parallelism (not wired in v11 yet).
 - Quality rules and bright limits are provisional until the P2 input contract.
 - Not yet wired: fine-tune (P5) on v11 latents, two-masking consistency, label head inputs.

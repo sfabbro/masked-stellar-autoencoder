@@ -92,8 +92,8 @@ Plan once it lands:
 4. Re-run E(B−V) v7.2 on it: the fit already reads DR4; only the survey-photometry reader changes.
 5. Train v11 on it (one ~20 h pass), then fine-tune (P5), heads (P6), QA (P7), catalogue (P8).
 
-Until then, the useful work is v11 code that does not depend on the inputs: mixing token buckets
-within a step (the loader still runs long photometry-only stretches) and the fine-tune (P5).
+Until then, the useful work is v11 code that does not depend on the inputs: the fine-tune (P5). (Steps
+now hold the sky's class mix and a resumed run continues its epoch: `encoder-v11.md` §7.)
 
 ### 0.3b Published label catalogues and the 2026 literature (17 Dec)
 
@@ -563,8 +563,7 @@ CANFAR through the launcher (§2.3), from a clean, pushed `main`.
    the 19k–34k projection. **One REC pass ≈ 71 h on one 1g slice** (49 h with 16 latents). Every loss
    fell; resume from `latest.pt` worked.
 4. **Before launching the full pass** (code work, then a short re-pilot):
-   - mix token buckets *within* each step (the loader now emits runs of > 100 photometry-only steps
-     followed by XP-heavy ones);
+   - ~~mix token buckets *within* each step~~ done, with the resume fix (`encoder-v11.md` §7);
    - profile the ~2/3 of the step outside the latent stack (per-micro-batch host syncs, the dense XP
      decode of the `sed` term, `torch.compile`, fused AdamW);
    - set `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (six failed-then-retried allocations of
@@ -785,14 +784,14 @@ No product passes all of its own acceptance rules. Numbers: `docs/qa-v10-2026112
 | P1 master | pilots done; `gaia-master-full` ready | launch when PS1 OTMO is rebuilt and xmatcher's pins resolve (DES `y6_gold_rawrap`); validate with xmatcher's `validate_anchor_output.py --expected-rows 1811709771` |
 | P2 input contract | `v11/contract.yaml` draft exists; `docs/programme/input-contract.md` not written | write it; apply the HATS-audit cleaning rules (LS one release per object, HSC `deblend_nChild == 0` + flux calibration, Euclid flags, S-PLUS field twins, VISTA sentinels, GALEX zero points); xmatcher entries for ATLAS and CFIS, VHS Y and VVVX Z/Y; check J-PLUS array order; final quality rules and bright limits |
 | P3 tables | REC input `photometry_v1a` **done**; labelled tables not built | build labelled FIT/DEV/CAL/TEST from all 19.2M master stars (no cap, X/P/G classes, records for the maps) |
-| P4 v11 pretraining | implemented; 40 GB re-pilot done 9 Dec (checkpointing off, allocator flag set) | bucket mixing, a full-run launcher step, then the full REC pass on the DR4 cross-match (§0.3) |
+| P4 v11 pretraining | implemented; 40 GB re-pilot done 9 Dec (checkpointing off, allocator flag set) | a full-run launcher step, then the full REC pass on the DR4 cross-match (§0.3) |
 | P5 v11 fine-tune | not built | implement (§5.2) |
 | P6 heads | v10 heads only | S1/S2/S3/age head on v11 z, FIT training, CAL calibration; S3 on all FIT parallaxes (no labels needed); fix E(B−V) intervals (first measure coverage with the parallax included, else per-G conformal recalibration) |
 | P7 QA | evaluator exists; v10 report done | run on v11 products per input class X/P/G; add the missing competitors; score GBS on unseen stars only |
 | P8 catalogue | not started | batch encoder over HATS, slim output, parallel slices (§6); DR4 re-anchor after 2 Dec |
 
 Ordered next actions:
-1. **P4 code:** mix token buckets within each step; profile the time outside the latent stack; set the
+1. **P4 code:** profile the time outside the latent stack; set the
    allocator flag; add a full-run launcher step; re-pilot on one slice.
 2. **P3 labelled tables** from all 19.2M master stars with msa-split-v1 roles (CPU job), while P4 runs.
 3. **P5 v11 fine-tune** code, tested on a synthetic sky like the v11 smoke run.

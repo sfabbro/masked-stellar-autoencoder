@@ -76,15 +76,18 @@ class ScalerConfig:
 
     ``path`` reuses a saved ``scalers.json`` (the same file must serve pretraining and
     fine-tuning); otherwise ``fit_rows`` rows of the shuffled REC stream are used.
-    ``fit_rows`` is a statistics sample, not a cap on training data.
+    ``fit_rows`` is a statistics sample, not a cap on training data; it is spread over
+    ``sky_partitions`` partitions.
     """
 
     path: str | None = None
     fit_rows: int = 1_000_000
+    sky_partitions: int = 256
     min_count: int = 50
 
     def validate(self, path: str) -> None:
         _positive(path + ".fit_rows", self.fit_rows)
+        _positive(path + ".sky_partitions", self.sky_partitions)
         _positive(path + ".min_count", self.min_count)
 
 
@@ -109,6 +112,7 @@ class DataConfig:
     max_rows_per_microbatch: int = 8192
     bucket_edges: list[int] = field(default_factory=lambda: [16, 32, 64, 128, 160, 224])
     limit_partitions: int | None = None  # debugging / smoke only; never rows
+    allow_missing_bands: bool = False  # contract bands whose columns no tree has
     synthetic: SyntheticConfig = field(default_factory=SyntheticConfig)
     scalers: ScalerConfig = field(default_factory=ScalerConfig)
 
@@ -278,13 +282,15 @@ class TrainConfig:
     max_steps: int | None = None  # stop early (smoke); the schedule keeps its length
     log_every: int = 50
     eval_every: int = 2000
-    eval_rows: int = 262_144
+    eval_rows: int = 262_144  # DEV rows, spread over ``eval_sky_partitions``
+    eval_sky_partitions: int = 256
     checkpoint_every: int = 2000
 
     def validate(self, path: str) -> None:
         for k in ("batch_rows", "presentations", "log_every", "eval_every"):
             _positive(f"{path}.{k}", getattr(self, k))
         _positive(path + ".checkpoint_every", self.checkpoint_every)
+        _positive(path + ".eval_sky_partitions", self.eval_sky_partitions)
 
 
 @dataclass
