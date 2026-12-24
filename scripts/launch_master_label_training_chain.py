@@ -1770,6 +1770,16 @@ STEPS["score-all-the-stars"] = dict(
     ),
     files=[],
 )
+# Column list only (small request): the archive page does not name the tier and
+# WISE/2MASS columns that the recommended selection needs.
+STEPS["inspect-all-the-stars"] = dict(
+    run_id="all_the_stars_inspect_20261224",
+    gpu=0,
+    ram=8,
+    cpu=1,
+    command="python -u scripts/score_all_the_stars.py --inspect",
+    files=[],
+)
 
 
 def pushed_head() -> tuple[str, str]:

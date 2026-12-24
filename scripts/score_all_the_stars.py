@@ -12,7 +12,7 @@ values are compared with survey labels, and optionally with saved predictions.
   ``dr4_dr3_neighbourhood`` (probable matches, ``gaia_dr4.resolve_dr3_keys``).
 * **Unseen by the catalogue.** Its training list is APOGEE / SDSS-V pipelines,
   SAGA, JINAbase, H3, HotPayne and wide binaries. A star with a record from one of
-  ``SEEN_BY_CATALOGUE``, or with an out-of-fold value (a training star), is not
+  ``SEEN_BY_CATALOGUE``, or with an out-of-fold flag (a training star), is not
   scored, and those surveys are never references. H3, HotPayne and the binaries
   are not in our records, so some overlap can remain.
 * **References.** One survey value per star and parameter, the first in
@@ -424,21 +424,26 @@ def paired(refs: pd.DataFrame, cat: pd.DataFrame, other: pd.DataFrame) -> dict:
     return out
 
 
-def out_of_fold(cat: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
-    """The training stars with their out-of-fold values in place of the final ones.
+def training_flags(cat: pd.DataFrame) -> pd.DataFrame:
+    """Per parameter, whether the star is in the catalogue's training labels.
 
-    The archive page calls the columns "out-of-fold comparisons": a column is used
-    only when it correlates with the label, i.e. holds a prediction and not a residual.
+    ``s2_<L>_oof`` is a boolean: true where the published value is the out-of-fold
+    prediction of a labelled star.
     """
-    out, skipped = cat[["source_id"]].copy(), []
+    flags = {p: _truthy(cat[f"oof_{p}"]) for p in PARAMS}
+    bad = [p for p, f in flags.items() if f is None]
+    if bad:
+        raise SystemExit(f"out-of-fold column is not a flag for: {', '.join(bad)}")
+    return pd.DataFrame(flags, index=cat.index)
+
+
+def out_of_fold(cat: pd.DataFrame) -> pd.DataFrame:
+    """The training stars alone, whose published values are out-of-fold."""
+    flags, out = training_flags(cat), cat[["source_id"]].copy()
     for p in PARAMS:
-        a, b = (cat[c].to_numpy(np.float64) for c in (f"oof_{p}", p))
-        ok = np.isfinite(a) & np.isfinite(b)
-        if ok.sum() < MIN_N or np.corrcoef(a[ok], b[ok])[0, 1] < 0.8:
-            skipped.append(p)
-        out[p] = np.nan if p in skipped else a
+        out[p] = np.where(flags[p], cat[p].to_numpy(np.float64), np.nan)
         out[f"e_{p}"] = cat[f"e_{p}"].to_numpy(np.float64)
-    return out, skipped
+    return out
 
 
 # ── report ──────────────────────────────────────────────────────────────────
@@ -487,7 +492,7 @@ def write_report(m: dict) -> str:
         f"Catalogue: {c['rows']} rows, {c['with_feh']} with a step-2 [M/H]. TEST stars with a "
         f"reference: {s['test_with_reference']}; with a DR4 id: {s['with_dr4_id']}; in the "
         f"catalogue: {s['in_catalogue']}, {s['catalogue_training_stars']} of them with an "
-        f"out-of-fold value (training stars). Scored (neither those nor stars with a record "
+        f"out-of-fold flag (training stars). Scored (neither those nor stars with a record "
         f"from a survey it trains on): {s['scored']}; in the recommended selection: "
         f"{s['recommended']}.", "",
         "Differences are catalogue − reference after removing each survey's zero point (script "
@@ -506,13 +511,7 @@ def write_report(m: dict) -> str:
         for param, res in m["scores"][key].items():
             L += [f"### {param}", "", *_table(res, param), ""]
     L += ["## Seismic log g, out-of-fold values", ""]
-    if m["seismic"]:
-        L += [*_table(m["seismic"], "logg_seismic"), ""]
-    else:
-        L += [
-            "Not scored: the out-of-fold column does not hold log g predictions.",
-            "",
-        ]
+    L += [*_table(m["seismic"], "logg_seismic"), ""]
     if m["paired"]:
         L += ["## Same-star comparisons", "",
               "Each catalogue has its own zero points removed. A model fitted to other stars of "
@@ -597,20 +596,17 @@ def evaluate(a, staged: Path, models: dict[str, pd.DataFrame]) -> dict:
     cat = pd.read_parquet(staged / "all_the_stars.parquet")
     info = json.loads((staged / "staged.json").read_text())
     cut, used, absent = recommended_cut(cat)
-    trained = np.isfinite(cat[[f"oof_{p}" for p in PARAMS]].to_numpy(np.float64)).any(1)
+    trained = training_flags(cat).to_numpy().any(1)
     unseen = refs[~refs.seen & ~refs.source_id.isin(cat.source_id[trained])]
     labels = unseen[unseen.param != "logg_seismic"]
     if not cat.source_id.isin(labels.source_id).any():
         raise SystemExit(
-            f"no star left to score: {trained.sum()} of {len(cat)} have an out-of-fold value"
+            f"no star left to score: {trained.sum()} of {len(cat)} have an out-of-fold flag"
         )
-    oof, skipped = out_of_fold(cat)
-    seismic = (
-        {} if "logg" in skipped else score(refs, oof, ("logg_seismic",))["logg_seismic"]
-    )
+    seismic = score(refs, out_of_fold(cat), ("logg_seismic",))["logg_seismic"]
     m = dict(
         catalogue=dict(rows=info["rows"], with_feh=info["with_feh"], columns=info["columns"],
-                       cut_used=used, cut_absent=absent, oof_not_predictions=skipped),
+                       cut_used=used, cut_absent=absent),
         stars=dict(test_with_reference=refs.source_id.nunique(), with_dr4_id=info["with_dr4_id"],
                    in_catalogue=len(cat), catalogue_training_stars=int(trained.sum()),
                    scored=int(cat.source_id.isin(labels.source_id).sum()),

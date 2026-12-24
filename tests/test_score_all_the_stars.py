@@ -87,7 +87,7 @@ def data(tmp_path_factory):
     for name, val, sd in (("Teff", teff, 60.0), ("logg", logg, 0.1), ("MH", None, 0.1)):
         y = x if val is None else val + rng.normal(0, sd, n)
         cat |= {f"s2_{name}": y, f"s2_{name}_sigma": sd,
-                f"s2_{name}_oof": np.where(aspcap, y, np.nan)}  # fmt: skip
+                f"s2_{name}_oof": aspcap}  # fmt: skip
     # as published: other stars around ours, sorted by id
     cat = pd.concat([pd.DataFrame(cat), pd.DataFrame(cat).assign(source_id=dr4 + 1)])
     (d / "original").mkdir()
@@ -161,12 +161,14 @@ def test_columns_must_resolve(S, data, capsys):
         S.resolve_columns(names, {"fe_h": "mh"})
 
 
-def test_out_of_fold_residuals_are_not_scored(S):
-    rng = np.random.default_rng(0)
-    cat = pd.DataFrame(dict(source_id=np.arange(500)))
+def test_out_of_fold_flag_marks_training_stars(S):
+    cat = pd.DataFrame(dict(source_id=np.arange(4)))
     for p in S.PARAMS:
-        cat[p], cat[f"e_{p}"] = rng.normal(0, 1, 500), 0.1
-        cat[f"oof_{p}"] = rng.normal(0, 0.1, 500) + (cat[p] if p != "logg" else 0)
-    out, skipped = S.out_of_fold(cat)
-    assert skipped == ["logg"]
-    assert out.logg.isna().all() and np.isfinite(out.fe_h).all()
+        cat[p], cat[f"e_{p}"] = np.arange(4.0), 0.1
+        cat[f"oof_{p}"] = [True, False, False, p == "fe_h"]
+    assert S.training_flags(cat).to_numpy().any(1).tolist() == [True, False, False, True]
+    out = S.out_of_fold(cat)
+    assert np.isfinite(out.logg).tolist() == [True, False, False, False]
+    assert out.fe_h[3] == 3.0
+    with pytest.raises(SystemExit, match="not a flag for: teff"):
+        S.training_flags(cat.assign(oof_teff=cat.teff + 0.5))
