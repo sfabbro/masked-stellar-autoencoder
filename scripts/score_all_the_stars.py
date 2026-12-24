@@ -12,7 +12,7 @@ values are compared with survey labels, and optionally with saved predictions.
   ``dr4_dr3_neighbourhood`` (probable matches, ``gaia_dr4.resolve_dr3_keys``).
 * **Unseen by the catalogue.** Its training list is APOGEE / SDSS-V pipelines,
   SAGA, JINAbase, H3, HotPayne and wide binaries. A star with a record from one of
-  ``SEEN_BY_CATALOGUE``, or with an out-of-fold flag (a training star), is not
+  ``SEEN_BY_CATALOGUE``, or that the catalogue marks as a training star, is not
   scored, and those surveys are never references. H3, HotPayne and the binaries
   are not in our records, so some overlap can remain.
 * **References.** One survey value per star and parameter, the first in
@@ -97,13 +97,21 @@ CANDIDATES = {
     "oof_teff": ("s2_teff_oof",),
     "oof_logg": ("s2_logg_oof",),
     "oof_fe_h": ("s2_mh_oof", "s2_m_h_oof", "s2_feh_oof", "s2_fe_h_oof"),
-    "tier": ("tier", "s2_tier", "quality_tier", "tier_flag"),
+    "tier_teff": ("s2_teff_tier",),
+    "tier_logg": ("s2_logg_tier",),
+    "tier_fe_h": ("s2_mh_tier",),
     "ebv": ("ebvm2_d0",),
     "clean": ("c_star_clean",),
     "teff_cool": ("teff_cool",),
     "teff_cool_std": ("teff_cool_std",),
-    "wise": ("has_wise", "has_catwise", "wise_available", "flag_wise"),
-    "twomass": ("has_2mass", "has_twomass", "tmass_available", "flag_2mass"),
+    "wise": ("wise_used",),
+    "twomass": ("tmass_used",),
+    "variable": ("phot_variable",),
+    "yso": ("yso_flag",),
+    "qso": ("qso",),
+    "p_wd": ("p_wd",),
+    "in_training": ("in_training",),
+    "in_training_src": ("in_training_src",),
 }
 # errors and out-of-fold values are required: the seen-star rule and seismic check use them
 REQUIRED = ("source_id", *PARAMS, *(f"e_{p}" for p in PARAMS), *(f"oof_{p}" for p in PARAMS))  # fmt: skip
@@ -171,8 +179,6 @@ def recommended_cut(t: pd.DataFrame) -> tuple[np.ndarray, list[str], list[str]]:
             ok &= np.asarray(cond, bool)
             used.append(label)
 
-    add("tier 1",
-        pd.to_numeric(t["tier"], errors="coerce").to_numpy() == 1 if "tier" in t else None)  # fmt: skip
     add("E(B-V) < 0.3", t["ebv"].to_numpy() < 0.3 if "ebv" in t else None)
     add("clean colour excess", _truthy(t["clean"]) if "clean" in t else None)
     has_cool = "teff_cool" in t and "teff_cool_std" in t
@@ -180,7 +186,25 @@ def recommended_cut(t: pd.DataFrame) -> tuple[np.ndarray, list[str], list[str]]:
         (t["teff_cool_std"] / t["teff_cool"]).to_numpy() < 0.01 if has_cool else None)  # fmt: skip
     add("WISE photometry", _truthy(t["wise"]) if "wise" in t else None)
     add("2MASS photometry", _truthy(t["twomass"]) if "twomass" in t else None)
+    for label, c in (("not variable", "variable"), ("not a YSO", "yso"), ("not a QSO", "qso")):
+        flag = _truthy(t[c]) if c in t else None
+        add(label, None if flag is None else ~flag)
+    # the authors give no white-dwarf threshold; a missing probability passes
+    add("white-dwarf probability < 0.5", ~(t["p_wd"].to_numpy() >= 0.5) if "p_wd" in t else None)
+    tiers = all(f"tier_{p}" in t for p in PARAMS)
+    (used if tiers else absent).append("tier 1 of each label")
     return ok, used, absent
+
+
+def recommended(cat: pd.DataFrame) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """Rows in the default selection, each label blanked where it is not tier 1."""
+    ok, used, absent = recommended_cut(cat)
+    out = cat[ok].copy()
+    for p in PARAMS:
+        if f"tier_{p}" in out:
+            tier = pd.to_numeric(out[f"tier_{p}"], errors="coerce").to_numpy(np.float64)
+            out[p] = np.where(tier == 1, out[p].to_numpy(np.float64), np.nan)
+    return out, used, absent
 
 
 def read_catalogue(files, columns: dict, ids, batch: int = 2_000_000):
@@ -437,6 +461,14 @@ def training_flags(cat: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(flags, index=cat.index)
 
 
+def training_stars(cat: pd.DataFrame) -> np.ndarray:
+    """Stars with any out-of-fold flag or a non-zero ``in_training``."""
+    trained = training_flags(cat).to_numpy().any(1)
+    if "in_training" in cat:
+        trained |= pd.to_numeric(cat["in_training"], errors="coerce").to_numpy(np.float64) > 0
+    return trained
+
+
 def out_of_fold(cat: pd.DataFrame) -> pd.DataFrame:
     """The training stars alone, whose published values are out-of-fold."""
     flags, out = training_flags(cat), cat[["source_id"]].copy()
@@ -492,9 +524,9 @@ def write_report(m: dict) -> str:
         f"Catalogue: {c['rows']} rows, {c['with_feh']} with a step-2 [M/H]. TEST stars with a "
         f"reference: {s['test_with_reference']}; with a DR4 id: {s['with_dr4_id']}; in the "
         f"catalogue: {s['in_catalogue']}, {s['catalogue_training_stars']} of them with an "
-        f"out-of-fold flag (training stars). Scored (neither those nor stars with a record "
+        f"out-of-fold flag or a training mark (training stars). Scored (neither those nor stars with a record "
         f"from a survey it trains on): {s['scored']}; in the recommended selection: "
-        f"{s['recommended']}.", "",
+        f"{s['recommended']} (fewer per label after its tier cut).", "",
         "Differences are catalogue − reference after removing each survey's zero point (script "
         "docstring). NMAD and total scatter include the reference error. Cells marked * hold "
         f"fewer than {MIN_N} stars. Coverage uses the catalogue's recalibrated errors added in "
@@ -580,6 +612,19 @@ def stage(a, columns, files, out: Path) -> None:
     (out / "staged.json").write_text(json.dumps(counts, indent=2) + "\n")
 
 
+def restage(columns, files, old: Path, out: Path) -> None:
+    """Re-read the catalogue for the stars of a finished staged/ folder (more columns)."""
+    info = json.loads((old / "staged.json").read_text())
+    keys = pd.read_parquet(old / "all_the_stars.parquet", columns=["dr4_source_id", "source_id"])
+    rows, counts = read_catalogue(files, columns, keys.dr4_source_id)
+    rows = rows.rename(columns=dict(source_id="dr4_source_id")).merge(keys, on="dr4_source_id")
+    out.mkdir(parents=True, exist_ok=True)
+    pd.read_parquet(old / "references.parquet").to_parquet(out / "references.parquet", index=False)
+    rows.to_parquet(out / "all_the_stars.parquet", index=False)
+    info |= counts | dict(columns=columns)
+    (out / "staged.json").write_text(json.dumps(info, indent=2) + "\n")
+
+
 def unseen_predictions(name: str, spec: str, exclude) -> pd.DataFrame:
     """Medians of a prediction set (PATH[:ADAPTER]) on rows the model has not seen."""
     path, _, adapter = spec.partition(":")
@@ -595,8 +640,8 @@ def evaluate(a, staged: Path, models: dict[str, pd.DataFrame]) -> dict:
     refs = pd.read_parquet(staged / "references.parquet")
     cat = pd.read_parquet(staged / "all_the_stars.parquet")
     info = json.loads((staged / "staged.json").read_text())
-    cut, used, absent = recommended_cut(cat)
-    trained = training_flags(cat).to_numpy().any(1)
+    rec, used, absent = recommended(cat)
+    trained = training_stars(cat)
     unseen = refs[~refs.seen & ~refs.source_id.isin(cat.source_id[trained])]
     labels = unseen[unseen.param != "logg_seismic"]
     if not cat.source_id.isin(labels.source_id).any():
@@ -610,14 +655,15 @@ def evaluate(a, staged: Path, models: dict[str, pd.DataFrame]) -> dict:
         stars=dict(test_with_reference=refs.source_id.nunique(), with_dr4_id=info["with_dr4_id"],
                    in_catalogue=len(cat), catalogue_training_stars=int(trained.sum()),
                    scored=int(cat.source_id.isin(labels.source_id).sum()),
-                   recommended=int(cat.source_id[cut].isin(labels.source_id).sum())),
-        scores=dict(all=score(labels, cat), recommended=score(labels, cat[cut])),
+                   recommended=int(rec.source_id.isin(labels.source_id).sum())),
+        scores=dict(all=score(labels, cat), recommended=score(labels, rec)),
         seismic=seismic,
         paired={},
     )  # fmt: skip
     ids = labels.source_id.unique()
     for name, frame in models.items():
         m["paired"][name] = paired(labels, cat, frame)
+        m["paired"][f"{name} (recommended selection)"] = paired(labels, rec, frame)
     for name, path in _kv(a.competitor).items():
         frame = load_competitor(name, path, ids)
         if "in_training" in frame:
@@ -645,6 +691,7 @@ def main(argv=None):
         help="table splits the --predictions models have seen (default 0,1)",
     )
     p.add_argument("--staged", type=Path, help="score a finished staged/ folder")
+    p.add_argument("--restage", type=Path, help="re-read the catalogue rows of a staged/ folder")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--out", type=Path)
     a = p.parse_args(argv)
@@ -672,7 +719,10 @@ def main(argv=None):
         if a.inspect:
             return
         staged = a.out / "staged"
-        stage(a, columns, files, staged)
+        if a.restage:
+            restage(columns, files, a.restage, staged)
+        else:
+            stage(a, columns, files, staged)
     a.out.mkdir(parents=True, exist_ok=True)
     m = _clean(evaluate(a, staged, models))
     (a.out / "metrics.json").write_text(json.dumps(m, indent=1) + "\n")

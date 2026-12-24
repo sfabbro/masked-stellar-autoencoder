@@ -1780,6 +1780,19 @@ STEPS["inspect-all-the-stars"] = dict(
     command="python -u scripts/score_all_the_stars.py --inspect",
     files=[],
 )
+# Same stars with the per-label tiers, photometry flags and training marks, which the first
+# read did not take. Re-reads only the matched rows, so the request is small.
+_ats = STEPS["score-all-the-stars"]
+STEPS["score-all-the-stars-v2"] = dict(
+    run_id="all_the_stars_score_20261224_v2",
+    gpu=0,
+    ram=16,
+    cpu=2,
+    command=_ats["command"].replace(
+        "--workers 6", f"--restage {ROOT}{_ats['run_id']}/staged"
+    ),
+    files=[],
+)
 
 
 def pushed_head() -> tuple[str, str]:

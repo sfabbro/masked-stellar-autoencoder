@@ -82,12 +82,13 @@ def data(tmp_path_factory):
 
     aspcap = np.arange(n) >= n - 1000
     x = feh + 0.15 * (survey == GALAH) + 0.3 * (survey == VMP) + rng.normal(0, 0.1, n)
-    cat = {"source_id": dr4, "tier": np.where(np.arange(n) % 2, 1, 2), "ebvm2_d0": 0.1,
+    cat = {"source_id": dr4, "ebvm2_d0": 0.1,
            "c_star_clean": True, "teff_cool": teff, "teff_cool_std": teff * 1e-3}  # fmt: skip
     for name, val, sd in (("Teff", teff, 60.0), ("logg", logg, 0.1), ("MH", None, 0.1)):
         y = x if val is None else val + rng.normal(0, sd, n)
         cat |= {f"s2_{name}": y, f"s2_{name}_sigma": sd,
-                f"s2_{name}_oof": aspcap}  # fmt: skip
+                f"s2_{name}_oof": aspcap,
+                f"s2_{name}_tier": np.where(np.arange(n) % 2, 1, 2)}  # fmt: skip
     # as published: other stars around ours, sorted by id
     cat = pd.concat([pd.DataFrame(cat), pd.DataFrame(cat).assign(source_id=dr4 + 1)])
     (d / "original").mkdir()
@@ -114,10 +115,12 @@ def test_end_to_end(S, data, tmp_path):
     assert m["stars"]["test_with_reference"] == n
     assert m["stars"]["with_dr4_id"] == n - 2  # the merge and the unmatched star
     assert m["stars"]["scored"] == n - 1000 - 2  # ASPCAP stars are never scored
-    assert m["catalogue"]["cut_absent"] == ["WISE photometry", "2MASS photometry"]
-    assert m["stars"]["recommended"] == pytest.approx(
-        m["stars"]["scored"] / 2, rel=0.05
-    )
+    absent = m["catalogue"]["cut_absent"]
+    assert "WISE photometry" in absent and "tier 1 of each label" not in absent
+    assert m["stars"]["recommended"] == m["stars"]["scored"]
+    # tiers are per label: half of the stars are tier 1
+    n_all, n_rec = (m["scores"][k]["fe_h"]["cells"]["all"]["n"] for k in ("all", "recommended"))
+    assert n_rec == pytest.approx(n_all / 2, rel=0.05)
     feh = m["scores"]["all"]["fe_h"]
     assert feh["offsets"]["galah_dr4"]["offset"] == pytest.approx(0.15, abs=0.01)
     # a metal-poor survey has no clean stars: its raw offset stays visible as bias
@@ -145,6 +148,9 @@ def test_end_to_end(S, data, tmp_path):
     S.main(["--staged", str(tmp_path / "staged"), "--out", str(again)])
     m2 = json.loads((again / "metrics.json").read_text())
     assert m2["scores"] == m["scores"] and m2["paired"] == {}
+    more = tmp_path / "more"  # the same rows read again from the catalogue
+    S.main(["--catalogue", str(d / "original"), "--restage", str(tmp_path / "staged"), "--out", str(more)])  # fmt: skip
+    assert json.loads((more / "metrics.json").read_text())["scores"] == m["scores"]
     with pytest.raises(SystemExit, match="does not exist"):  # before any long read
         S.main([str(x) for x in _args(d, tmp_path / "x")] + ["--competitor", "shboost=/none"])  # fmt: skip
     assert not (tmp_path / "x").exists()
@@ -172,3 +178,14 @@ def test_out_of_fold_flag_marks_training_stars(S):
     assert out.fe_h[3] == 3.0
     with pytest.raises(SystemExit, match="not a flag for: teff"):
         S.training_flags(cat.assign(oof_teff=cat.teff + 0.5))
+
+
+def test_recommended_selection_and_training_marks(S):
+    cat = pd.DataFrame(dict(source_id=np.arange(4), qso=[False, True, False, False],
+                            in_training=[0, 0, 1, 0]))  # fmt: skip
+    for p in S.PARAMS:
+        cat[p], cat[f"oof_{p}"], cat[f"tier_{p}"] = 1.0, [True, False, False, False], [1, 1, 1, 3]
+    assert S.training_stars(cat).tolist() == [True, False, True, False]
+    rec, used, _ = S.recommended(cat)
+    assert rec.source_id.tolist() == [0, 2, 3] and "not a QSO" in used
+    assert np.isfinite(rec.teff).tolist() == [True, True, False]
