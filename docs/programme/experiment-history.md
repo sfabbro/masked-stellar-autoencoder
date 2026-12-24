@@ -747,8 +747,8 @@ two wall-limited segments with a resume at step 250, then a 16-latent arm (250 s
 | DEV NLL at step 250: phot / XP / XP hidden | 1.92 / 1.98 / 1.97 | 3.16 / 2.10 / 2.08 |
 
 - 4–6× below the CPU-FLOP projection of 19k–34k rows/s: MFU ≈ 9 %, compute-bound, cost per row
-  independent of the step's XP share; halving the latents gains only 45 %, so about two thirds of the
-  step is outside the latent stack. **One REC pass: ≈ 71 h on one slice** (49 h with 16 latents).
+  independent of the step's XP share; halving the latents takes 31 % off the time per row, so 38 % of
+  the step does not scale with the latents. **One REC pass: ≈ 71 h on one slice** (49 h with 16 latents).
 - Losses fell (32 latents, steps 25 → 725): photometry NLL 7.7 → −0.32, XP 2.0 → 1.68, `sed` 3.4 → −0.08,
   `phot` 10.3 → 0.38, `calibrate` −2.0 → −2.55. DEV zero points at step 500 (start 0): SDSS g/r/i
   −0.044/−0.010/−0.026, SkyMapper v/g/r/i −0.017/−0.010/−0.002/−0.003, PS1 g/r/i/z

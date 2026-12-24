@@ -243,8 +243,10 @@ workers, a 2,000-step schedule (warm-up 200) run in wall-limited segments.
 - Throughput is ~4–6× below the projection (19k–34k rows/s; 15k–28k with
   checkpointing): ≈ 10 TFLOPS, MFU ≈ 9 %. The run is compute-bound (the loader waits
   0.03 % of the time) and the rate does not depend on the step's XP share, so the cost is
-  per row; halving the latents gains only 45 %, so about two thirds of the step is outside
-  the latent stack. One REC pass at 5.3k rows/s is **71 h** on one slice (49 h with 16
+  per row. Halving the latents takes 31 % off the time per row (5.3k to 7.7k rows/s), so about
+  62 % of the step scales with the latents and 38 % does not. In arithmetic the latent blocks
+  are 90 % (XP rows) to 96 % (photometry only) of a training step (`FlopCounterMode` on CPU),
+  so the fixed 38 % is mostly overhead, not computation. One REC pass at 5.3k rows/s is **71 h** on one slice (49 h with 16
   latents).
 - 16 latents learn slower per step (DEV photometry NLL 3.16 vs 1.92 at step 250); at equal
   wall time (16-latent step 250 ≈ 32-latent step 172) this short pilot does not decide
@@ -290,7 +292,7 @@ workers, a 2,000-step schedule (warm-up 200) run in wall-limited segments.
 
 - v1a has no 2MASS until the master's designation join; the master needs xmatcher entries
   for ATLAS and CFIS, VHS Y and VVVX Z/Y columns, and a check of the J-PLUS array order.
-- Before the full pass: find the two thirds of the step outside the latent stack (profile;
+- Before the full pass: find the 38 % of the step that does not scale with the latents (profile;
   per-micro-batch host syncs, the dense XP decode of the `sed` term, `torch.compile`, fused
   AdamW); `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`. At the measured rate one pass needs 71 slice-hours: use a
   larger GPU or data parallelism (not wired in v11 yet).

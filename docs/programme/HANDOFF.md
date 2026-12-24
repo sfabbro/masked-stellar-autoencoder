@@ -568,7 +568,7 @@ CANFAR through the launcher (§2.3), from a clean, pushed `main`.
    fell; resume from `latest.pt` worked.
 4. **Before launching the full pass** (code work, then a short re-pilot):
    - ~~mix token buckets *within* each step~~ done, with the resume fix (`encoder-v11.md` §7);
-   - profile the ~2/3 of the step outside the latent stack (per-micro-batch host syncs, the dense XP
+   - profile the 38 % of the step that does not scale with the latents (per-micro-batch host syncs, the dense XP
      decode of the `sed` term, `torch.compile`, fused AdamW);
    - set `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (six failed-then-retried allocations of
      0.65–1 GiB in the pilot);
