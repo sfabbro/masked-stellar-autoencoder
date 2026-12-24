@@ -771,7 +771,12 @@ No product passes all of its own acceptance rules. Numbers: `docs/qa-v10-2026112
   RA = 360; VISTA/UKIRT trees: −999999500 sentinels, no epochs or flags, VHS without Y/Z; GALEX
   `*_mag_auto` missing the zero point; Pristine 58,177 duplicated `source_id` pairs.
 - **Faint end:** every estimator fails [Fe/H] < −2 at G > 16 (experiment-history L37); the S/N-degradation test was never
-  run.
+  run. It is now written, together with the missing test of the pretraining itself:
+  `scripts/pretraining_control.py` (launcher step `pretraining-control`, **not launched**) trains boosted trees,
+  the v10 encoder from random weights and the same encoder from the pretraining checkpoint, each with and without
+  the noise of real faint stars (`training/degrade.py`), on FIT, and scores them on one half of DEV. CAL and TEST
+  are not read. Its rule: pretraining has to be 10 % better than the best arm without it at G > 16, at
+  [Fe/H] < −2 or with XP hidden. The GPU time is not measured; the log prints stars/s from the first evaluation.
 - **Survey-scale references:** competitors are compared against survey labels on the models' own common
   scale, which favours the models; Zhang/Green/Rix 2023, Survey of Surveys DR3, Bailer-Jones 2021,
   Bayestar/Edenhofer, Ye 2025 and Gaia Net are not on ARC.
