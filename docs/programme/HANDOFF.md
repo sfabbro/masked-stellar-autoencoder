@@ -134,6 +134,10 @@ The user's decision: published stellar-parameter catalogues get their own projec
 moves there. Design: `docs/programme/sensus-design.md` (layers, measurement schema, calibration
 ladder, per-star consensus, releases, inventory by category, file-by-file code migration, open
 decisions). MSA keeps reading the current label master until the first sensus release.
+`data/sensus.py` reads a release for the heads: it opens only the release whose `lock.json` has the
+pinned sha256, yields one row per measurement and label for the labels marked `msa_trainable`
+(reserved catalogues left out), and gives each DR4 star its split role through the release's DR4-DR3
+table. No training code uses it yet, and it has not been run on ARC.
 Repository `astroai/sensus` (created 18 Dec): label code migrated with history from `1e89c9b`
 (filter-repo + layout commit, 118 tests pass). Its `docs/HANDOFF.md` is the starting point; sensus
 work continues there. The MSA copies stay until the cut-over (design §12.6).
