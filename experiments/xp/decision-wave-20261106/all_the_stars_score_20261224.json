@@ -1,0 +1,22 @@
+{
+  "run_id": "all_the_stars_score_20261224",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/all_the_stars_score_20261224",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/all_the_stars_score_20261224",
+  "source_commit": "100bc420f0553354127241c31a1a76747e9948cc",
+  "branch": "wip/project-thread-bls2hk",
+  "command": "python -u scripts/score_all_the_stars.py --workers 6 --predictions s2_flow=/arc/projects/astroai/msa/runs/distributional_heads_s2_v10_20261122/s2_predictions_flow.npz --predictions s1_all_ens=/arc/projects/astroai/msa/runs/likelihood_head_s1_v10_ens_20261122/s1_predictions.npz --competitor andrae2023=/arc/projects/astroai/msa/runs/qa_v10_20261124_stage/competitors/andrae2023.parquet --competitor shboost=/arc/projects/astroai/msa/runs/qa_v10_20261124_stage/competitors/shboost.parquet --out \"$experiment_output\"",
+  "utc": "2026-12-24T19:02:39.770690+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "moeygid6"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 8,
+    "ram": 64
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "caa777c2d3f487511c31cfa3f8bacac6bac9e9bb0efac2107ce7d564cd53f335"
+}
