@@ -1,0 +1,22 @@
+{
+  "run_id": "all_the_stars_inspect_20261224",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/all_the_stars_inspect_20261224",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/all_the_stars_inspect_20261224",
+  "source_commit": "6462e86ed8b7a1d3c6666a4a947880ebc500e605",
+  "branch": "wip/project-thread-bls2hk",
+  "command": "python -u scripts/score_all_the_stars.py --inspect",
+  "utc": "2026-12-24T21:40:24.431939+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "pm1l66xa"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 1,
+    "ram": 8
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "03c574668572c0b192cc4a5fa5cddf9a61e16a6947c298cc6251a334616eb90b"
+}
