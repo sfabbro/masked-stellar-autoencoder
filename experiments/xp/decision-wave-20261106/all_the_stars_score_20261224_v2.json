@@ -1,0 +1,22 @@
+{
+  "run_id": "all_the_stars_score_20261224_v2",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/all_the_stars_score_20261224_v2",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/all_the_stars_score_20261224_v2",
+  "source_commit": "1a2b8b7c65e31f40c036fb8ddc1c2e1a425a4f2c",
+  "branch": "wip/project-thread-bls2hk",
+  "command": "python -u scripts/score_all_the_stars.py --restage /arc/projects/astroai/msa/runs/all_the_stars_score_20261224/staged --predictions s2_flow=/arc/projects/astroai/msa/runs/distributional_heads_s2_v10_20261122/s2_predictions_flow.npz --predictions s1_all_ens=/arc/projects/astroai/msa/runs/likelihood_head_s1_v10_ens_20261122/s1_predictions.npz --competitor andrae2023=/arc/projects/astroai/msa/runs/qa_v10_20261124_stage/competitors/andrae2023.parquet --competitor shboost=/arc/projects/astroai/msa/runs/qa_v10_20261124_stage/competitors/shboost.parquet --out \"$experiment_output\"",
+  "utc": "2026-12-24T23:17:07.664191+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "g5t5f0nq"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 2,
+    "ram": 16
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "1a50af6d9b1f6434297565a792faec0ebd605c0a8ec09f10a9170d1bd85ed923"
+}
