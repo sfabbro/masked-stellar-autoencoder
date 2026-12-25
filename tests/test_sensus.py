@@ -4,6 +4,7 @@ import hashlib
 import json
 
 import numpy as np
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -51,7 +52,8 @@ def release(tmp_path):
             "probable_match": [True, False],
         }),
         "labels/survey_a/dataset/Norder=0/Dir=0/Npix=1.parquet": _labels(
-            [DR4 + 1, None, DR4 + 2, DR4 + 3], [-2.5, -1.0, None, 0.1], [0, 0, 0, 3]
+            [DR4 + 1, None, DR4 + 2, DR4 + 3, DR4 + 5], [-2.5, -1.0, None, 0.1, -0.7],
+            [0, 0, 0, 3, 4],
         ),
         "labels/survey_a/dataset/Norder=0/Dir=0/Npix=2.parquet": _labels(
             [DR4 + 4], [-0.2], [1]
@@ -90,10 +92,10 @@ def test_trainable_leaves_out_reserved_absent_and_xp_derived(release):
 def test_measurements_keep_ids_exact_and_drop_what_is_not_a_label(release):
     r = _open(release)
     rows = pa.concat_tables(r.measurements(r.trainable()))
-    assert rows["gaia_dr4_source_id"].to_pylist() == [DR4 + 1]
-    assert rows["value"].to_pylist() == [-2.5]
-    assert rows["label"].to_pylist() == ["fe_h"]
-    assert rows["survey"].to_pylist() == [None]  # a column the table does not have
+    assert rows["gaia_dr4_source_id"].to_pylist() == [DR4 + 1, DR4 + 5]
+    assert rows["value"].to_pylist() == pytest.approx([-2.5, -0.7])
+    assert rows["label"].to_pylist() == ["fe_h"] * 2
+    assert rows["survey"].to_pylist() == [None] * 2  # a column the table does not have
     rows = pa.concat_tables(r.measurements(r.trainable(), (S.GOOD, S.WARN)))
     assert rows["gaia_dr4_source_id"].to_pylist() == [DR4 + 1, DR4 + 4]
 
@@ -110,3 +112,30 @@ def test_roles_go_through_the_dr3_counterpart(release):
     role = _open(release).partition(split, np.array([DR4 + 1, DR4 + 3]))
     assert role[0] == M.TEST  # its DR3 star is a TEST star
     assert role[1] == M.partition_of(M.string_unit([f"gdr4:{DR4 + 3}"]))[0]
+
+
+def test_corrections_are_read_with_their_errors(tmp_path):
+    units = pd.DataFrame({
+        "catalogue_id": ["a", "a", "poor"], "label": ["teff", "fe_h", "fe_h"],
+        "status": ["scale", "fitted", "held"],
+        "teff_lo": 4000.0, "teff_hi": 6000.0, "logg_lo": 1.0, "logg_hi": 5.0,
+        "fe_h_lo": -2.0, "fe_h_hi": 0.5,
+        "beta_1": [0, 0.1, 0], "beta_t": [0, 0.2, 0], "beta_tm": [0, -0.4, 0],
+    })  # fmt: skip
+    units.to_parquet(tmp_path / "corrections.parquet")
+    np.savez(
+        tmp_path / "covariance.npz", cov=np.diag([0.01, 0.04]) ** 2, free=[3, 4],
+        terms=("1", "t", "tm"), centre=[5000.0, 3.0, -0.5], unit=[1000.0, 1.0, 1.0],
+    )  # fmt: skip
+    (tmp_path / "manifest.json").write_text('{"converged": true}')
+    correction = S.open_corrections(tmp_path)
+    # t = 0.5, m = -1; the second star is beyond the hot edge, so t = 1
+    value, error = correction("a", "fe_h", [5500, 9000], [4.0, 4.0], [-1.5, -0.5])
+    assert value == pytest.approx([0.1 + 0.1 + 0.2, 0.1 + 0.2])
+    assert error == pytest.approx([np.hypot(0.01, 0.02), np.hypot(0.01, 0.04)])
+    assert correction("a", "teff", 5500, 4.0, 0.0) == (0, 0)
+    with pytest.raises(KeyError, match="poor"):
+        correction("poor", "fe_h", 5000, 2.0, -2.5)
+    (tmp_path / "manifest.json").write_text('{"converged": false}')
+    with pytest.raises(ValueError, match="did not converge"):
+        S.open_corrections(tmp_path)

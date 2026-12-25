@@ -14,10 +14,15 @@ refuses any other, and a registry file is checked against the lock when read.
 ``trainable`` keeps the labels the registry marks ``msa_trainable``: measured or
 compiled from measurements, and not derived from XP, photometry or astrometry,
 which are MSA's inputs. Catalogues reserved for evaluation are left out.
+``measurements`` takes labels graded GOOD, and UNKNOWN: the catalogue publishes no
+quality flag, as is the case for LAMOST and most papers.
 
 ``partition`` goes through the release's own DR4-DR3 table, because the split is
 keyed on DR3 ids: a DR4 id hashed as if it were new could move a TEST star into
 FIT.
+
+``open_corrections`` reads the per-catalogue corrections of Teff, log g and [Fe/H]
+that sensus fits beside its releases.
 """
 
 from __future__ import annotations
@@ -111,7 +116,9 @@ class Release:
             raise FileNotFoundError(f"{self.path}: no labels table of {catalogue}")
         return found
 
-    def measurements(self, use: pd.DataFrame, grades=(GOOD,)) -> Iterator[pa.Table]:
+    def measurements(
+        self, use: pd.DataFrame, grades=(GOOD, UNKNOWN)
+    ) -> Iterator[pa.Table]:
         """The labels in ``use``, one row per measurement and label, for stars with a
         Gaia DR4 source and a label of one of the ``grades``.
 
@@ -138,6 +145,62 @@ class Release:
     def partition(self, split, dr4_source_id) -> np.ndarray:
         """msa-split-v1 role of each DR4 source (docs/programme/data.md, 3.8)."""
         return dr4_partition(split, dr4_source_id, *self.dr3_pairs())[0]
+
+
+@dataclass
+class Corrections:
+    """How far each catalogue's Teff, log g and [Fe/H] lie from a common scale."""
+
+    units: pd.DataFrame  # one row per (catalogue, label), with its ``status``
+    beta: np.ndarray  # (units, terms)
+    cov: np.ndarray  # of the fitted terms
+    free: np.ndarray  # their flat index into ``beta``
+    terms: tuple[str, ...]  # products of the scaled parameters, such as "tg"
+    centre: np.ndarray
+    unit: np.ndarray
+
+    def __call__(self, catalogue: str, label: str, teff, logg, fe_h):
+        """(correction, its error) in K or dex, to subtract from the published value.
+
+        ``teff``, ``logg``, ``fe_h``: the star on the common scale. Outside the range
+        of the catalogue's shared stars the correction is that of the nearest edge. A
+        catalogue without a correction raises ``KeyError``: its values have no known
+        place on the scale."""
+        match = (self.units.catalogue_id == catalogue) & (self.units.label == label)
+        usable = match & self.units.status.isin(["scale", "fitted"])
+        if not usable.any():
+            raise KeyError(f"no correction for {label} of {catalogue}")
+        u = int(np.flatnonzero(usable)[0])
+        names = ("teff", "logg", "fe_h")
+        low, high = (
+            self.units.loc[u, [f"{x}_{end}" for x in names]].to_numpy(float)
+            for end in ("lo", "hi")
+        )
+        x = np.stack(np.broadcast_arrays(teff, logg, fe_h), -1).astype(float)
+        z = (np.clip(x, low, high) - self.centre) / self.unit
+        column = {"t": z[..., 0], "g": z[..., 1], "m": z[..., 2]}
+        phi = np.ones((*z.shape[:-1], len(self.terms)))
+        for i, term in enumerate(self.terms):
+            for factor in term.strip("1"):
+                phi[..., i] *= column[factor]
+        at = np.flatnonzero(self.free // len(self.terms) == u)
+        q = phi[..., self.free[at] % len(self.terms)]
+        var = np.einsum("...i,ij,...j->...", q, self.cov[np.ix_(at, at)], q)
+        size = self.unit[names.index(label)]
+        return phi @ self.beta[u] * size, np.sqrt(np.maximum(var, 0)) * size
+
+
+def open_corrections(folder: Path) -> Corrections:
+    """The result of sensus's ``fit_label_corrections.py``."""
+    folder = Path(folder)
+    if not json.loads((folder / "manifest.json").read_text())["converged"]:
+        raise ValueError(f"{folder}: the fit did not converge")
+    units = pd.read_parquet(folder / "corrections.parquet")
+    with np.load(folder / "covariance.npz") as z:
+        fit = {k: z[k] for k in ("cov", "free", "centre", "unit")}
+        terms = tuple(str(t) for t in z["terms"])
+    beta = units[[f"beta_{t}" for t in terms]].to_numpy(float)
+    return Corrections(units, beta, terms=terms, **fit)
 
 
 def _long(path: Path, catalogue: str, labels, grades) -> list[pa.Table]:

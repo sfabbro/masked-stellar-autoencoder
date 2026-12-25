@@ -1792,21 +1792,6 @@ STEPS["pretraining-control"] = dict(
     files=[MS_V10[1]],
 )
 
-# Per-catalogue corrections of Teff, log g and [Fe/H] from the sensus release alone
-# (scripts/fit_label_corrections.py, docs/label-corrections.md). CPU only.
-STEPS["label-corrections"] = dict(
-    run_id="label_corrections_20261225",
-    gpu=0,
-    ram=96,
-    cpu=8,
-    command=(
-        "python -u scripts/fit_label_corrections.py"
-        " --config configs/label-corrections-20261225.yaml"
-        ' --out "$experiment_output"'
-    ),
-    files=["configs/label-corrections-20261225.yaml"],
-)
-
 
 def pushed_head() -> tuple[str, str]:
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
