@@ -71,7 +71,7 @@ def build_projection() -> PhotometryProjection:
         indices = [design.bands.index(band) for band in selected]
         matrices.append(combined[:, indices].numpy())
         points.extend(
-            _assets.tensor("systems", f"{system}/zero_points")[indices].tolist()
+            _assets.tensor("systems", f"{design.system}/zero_points")[indices].tolist()
         )
         columns.extend(catalog)
         bands.extend(f"{system}/{band}" for band in selected)
