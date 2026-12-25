@@ -3,6 +3,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 spec = importlib.util.spec_from_file_location(
     "stellar_launch",
@@ -92,3 +94,39 @@ def test_explicit_public_terminal_image_preserves_old_default():
     )
     with pytest.raises(ValueError):
         launch.launch_image(dict(image="skaha/unreviewed:latest"))
+
+
+def test_session_form_is_built_from_a_request_object():
+    pytest.importorskip("canfar", reason="the CANFAR client is in the monitor env")
+    from urllib.parse import parse_qs
+
+    import httpx2
+    from canfar.sessions import Session
+
+    sent = []
+
+    def answer(request):
+        sent.append(parse_qs(request.content.decode()))
+        return httpx2.Response(200, text="abc123\n")
+
+    client = Session(
+        transport=httpx2.MockTransport(answer),
+        token="unused",
+        url="https://example.org/skaha/v1",
+    )
+    ids = launch.create_form_session(
+        client,
+        name="msa-test",
+        image="images.canfar.net/astroai/terminal:latest",
+        kind="headless",
+        cmd="python",
+        args="-c 'print(1)'",
+        env={"A": "1"},
+        cores=4,
+        ram=32,
+        gpu=1,
+    )
+    assert ids == ["abc123"]
+    form = sent[0]
+    assert (form["type"], form["gpus"], form["cores"]) == (["headless"], ["1"], ["4"])
+    assert form["args"] == ["-c 'print(1)'"] and "A=1" in form["env"]

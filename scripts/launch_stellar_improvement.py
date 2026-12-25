@@ -656,9 +656,13 @@ def launch_image(plan):
 
 def create_form_session(client, **fields):
     from canfar.helpers.session import _response_session_id
+    from canfar.models.session import CreateRequest
     from canfar.utils import build
 
-    payloads = build.create_parameters(**fields)
+    # A request object works in every client version; keyword fields only in older ones.
+    if "gpu" in fields:
+        fields["gpus"] = fields.pop("gpu")
+    payloads = build.create_parameters(CreateRequest(**fields))
     if len(payloads) != 1:
         raise ValueError("This bounded launcher requires one session per job")
     response = client.client.post(

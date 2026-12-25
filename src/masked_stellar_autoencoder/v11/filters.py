@@ -2,7 +2,7 @@
 variances.
 
 **Integral.** For a passband ``T`` the photon-weighted mean flux of an XP spectrum is
-torchgaiaxp 0.3.0's ``XPSpectra.integrate(passband, wl)``::
+torchgaiaxp's ``XPSpectra.integrate(passband, wl)``::
 
     <f_lambda>_b = int f(l) T(l) l dl / int T(l) l dl
 

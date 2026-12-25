@@ -11,7 +11,7 @@ The curves serve two purposes (``masked_stellar_autoencoder.v11.filters``):
 
 * every candidate optical band's *support* (where T > threshold x peak) decides
   whether the band lies inside the XP range and joins the filter-integral term;
-* bands that torchgaiaxp 0.3.0 does not package (BASS g/r, MzLS z, OmegaCAM,
+* bands that torchgaiaxp does not package (BASS g/r, MzLS z, OmegaCAM,
   MegaCam u/r, S-PLUS) are integrated from these curves with
   ``XPSpectra.integrate``.
 

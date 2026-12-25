@@ -25,9 +25,9 @@ dependencies = [
     "tqdm>=4.66.0",
     "pyyaml>=6.0.1",
     "wandb>=0.16.0",
-    "torchregress @ git+https://github.com/sfabbro/torchregress.git@edab00440c8ae424a70b441e4a187b68e37176af",
+    "torchregress @ git+https://github.com/sfabbro/torchregress.git",
     # v11 encoder: filter integrals of XP spectra (masked_stellar_autoencoder.v11.filters)
-    "torchgaiaxp>=0.3.0,<0.4",
+    "torchgaiaxp>=0.4.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -107,7 +107,7 @@ matplotlib = ">=3.8.0"
 [tool.pixi.feature.monitor.pypi-dependencies]
 marimo = "*"
 vos = "*"
-canfar = { git = "https://github.com/opencadc/canfar.git", rev = "0d96a72761cc6dc7063d6cd97049ae3743133efa" }
+canfar = ">=1.6.0"
 
 [tool.pixi.feature.monitor.tasks]
 monitor-pretrain = "marimo run monitor/msa_pretrain.py --host 127.0.0.1 --port 2718"
@@ -117,7 +117,7 @@ masked-stellar-autoencoder = { path = ".", editable = true }
 pre-commit = "*"
 zuko = ">=1.6.0, <2"
 # astroai torchgaiaxp: XP passband integrals with the exact coefficient covariance (v11 encoder)
-torchgaiaxp = "==0.3.0"
+torchgaiaxp = ">=0.4.0"
 
 [tool.ruff]
 target-version = "py312"
