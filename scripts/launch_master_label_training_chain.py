@@ -1775,12 +1775,13 @@ STEPS["score-all-the-stars"] = dict(
 # Does the label-free pretraining help (scripts/pretraining_control.py)? Trees, the v10
 # encoder from random weights and the same encoder from the pretraining checkpoint, with
 # and without faint-star noise added to the training stars, on FIT and DEV of
-# msa-split-v1. One GPU slice; a run that is stopped continues from its last finished
+# msa-split-v1. One GPU slice; about 30 GB at the peak (the trees' two copies of the
+# table in float64). A run that is stopped continues from its last finished
 # arm when the script is called again with the same --out.
 STEPS["pretraining-control"] = dict(
     run_id="pretraining_control_20261224",
     gpu=1,
-    ram=128,
+    ram=64,
     cpu=8,
     command=(
         f"python -u scripts/pretraining_control.py --config {MS_V10[1]}"
