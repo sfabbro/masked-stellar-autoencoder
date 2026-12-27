@@ -33,6 +33,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 LABELS = ("teff", "logg", "fe_h", "m_h", "alpha", "vmic", "vbroad", "mass", "radius",
@@ -62,8 +63,8 @@ def read_part(task):
     use = [x for x in LABELS if x in basis and x in have]
     cols = ["gaia_dr4_source_id", "gaia_g"] + use + [f"{x}_q" for x in use]
     t = pq.read_table(path, columns=[c for c in cols if c in have], partitioning=None)
-    d = t.to_pandas(integer_object_nulls=False)
-    d = d[d["gaia_dr4_source_id"].notna()]
+    # Before pandas: with one blank id it reads the column as floats and rounds ids.
+    d = t.filter(pc.is_valid(t["gaia_dr4_source_id"])).to_pandas()
     out = {
         "sid": d["gaia_dr4_source_id"].to_numpy(np.int64),
         "g": d["gaia_g"].to_numpy(np.float32)

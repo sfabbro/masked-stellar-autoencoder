@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 SCRIPT = Path(__file__).parents[1] / "scripts/label_coverage.py"
@@ -29,7 +31,9 @@ def release(tmp_path):
     def write(cat, frame, part=0, folder="labels"):
         rel = f"{folder}/{cat}/dataset/Norder=0/Dir=0/Npix={part}.parquet"
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        frame.to_parquet(root / rel)
+        # Like Sensus files: no pandas metadata, which would restore Int64 on reading.
+        table = pa.Table.from_pandas(frame, preserve_index=False)
+        pq.write_table(table.replace_schema_metadata(None), root / rel)
         files[rel] = {}
 
     teff, feh, shift = (
@@ -37,7 +41,7 @@ def release(tmp_path):
         rng.uniform(-3, 0, N),
         rng.normal(size=N),
     )
-    ids = pd.array(np.arange(N) + 10, dtype="Int64")
+    ids = pd.array(np.arange(N) + 4_000_000_000_000_000_001, dtype="Int64")
     g = np.where(np.arange(N) < 400, 12.0, 17.0)
     q = np.zeros(N, "u1")
     a = dict(gaia_dr4_source_id=ids, gaia_g=g, teff=teff, teff_q=q, fe_h=feh, fe_h_q=q)
