@@ -26,7 +26,7 @@ The existing root-shard HDF5 loader cannot read this layout automatically. Packe
 
 ## Confirmed legacy error-unit mismatch
 
-The 128-source raw-XP audit tested all 55 BP and RP coefficients and errors. Stored coefficients are G-normalized, but stored `bpe_1..55` and `rpe_1..55` remain in raw archive units. Median stored/raw error ratios were 1.000000000 for both bands; coefficients matched raw coefficients divided by `flux = 10**((8.5-G)/2.5)`. Earlier descriptions and the original builder manifest's claim that errors were already G-normalized are incorrect. The file faithfully preserves this legacy table; it does not silently change errors.
+The 128-source raw-XP audit tested all 55 BP and RP coefficients and errors. Stored coefficients are G-normalized, but stored `bpe_1..55` and `rpe_1..55` remain in raw archive units. Median stored/raw error ratios were 1.000000000 for both bands; coefficients matched raw coefficients divided by `flux = 10**((8.5-G)/2.5)`. Earlier descriptions and the original builder manifest's claim that errors were already G-normalized are incorrect. The file faithfully preserves this legacy table; it does not silently change errors. The multi-survey tables (`multisurvey_table_20261117_v5`) have the same mismatch.
 
 Before using an uncertainty or covariance loss, divide the stored XP errors by this flux factor. For normalized coefficient covariance, use `C_ij = correlation_ij * (error_i/flux) * (error_j/flux)`. In network units, further divide each error by its corresponding reference RobustScaler scale, or divide covariance by both feature scales. Keep magnitudes in their stored units until RobustScaling; do not apply the XP flux factor to magnitudes. This does not propagate G uncertainty or supply BP/RP cross covariance.
 

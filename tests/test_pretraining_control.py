@@ -55,6 +55,10 @@ def world(tmp_path_factory):
     rng = np.random.default_rng(0)
     t, e, y, sd = _stars(rng, N)
     sid = np.arange(N, dtype="i8") * 1000 + 10**15
+    # raw Gaia units: table value x 10^((8.5 - G) / 2.5). The sidecar holds everything
+    # in them, and the table its XP errors, but not its XP coefficients.
+    f = 10 ** ((8.5 - t["G"]) / 2.5)
+    e |= {c.replace("p_", "pe_"): sd * f for c in XP}
     fits.BinTableHDU.from_columns(
         [fits.Column("source_id", "K", array=sid)]
         + [fits.Column(k, "D", array=v) for k, v in {**t, **e}.items()]
@@ -64,8 +68,6 @@ def world(tmp_path_factory):
     np.savez(tmp / "labels.npz", source_id=sid, fe_h_core=np.where(rng.random(N) < 0.3, y[:, 2], np.nan),
              e_teff=np.full(N, 50.0), e_logg=np.full(N, 0.05), e_fe_h=np.full(N, 0.05),
              **labels)  # fmt: skip
-    # raw Gaia units, as the sidecar stores them: table value x 10^((8.5 - G) / 2.5)
-    f = 10 ** ((8.5 - t["G"]) / 2.5)
     with h5py.File(tmp / "sidecar.h5", "w") as h:
         h.attrs["format_version"] = "1"
         h["source_id"], h["phot_g_mean_mag"] = sid, t["G"]
@@ -107,7 +109,7 @@ def world(tmp_path_factory):
         len(COLS), [64, 32], len(COLS) - 1, "elu", 4, "layer", decoder_dims=[32]
     )
     torch.save(dict(model_state_dict=model.state_dict(), epoch=1), tmp / "ckpt.pth")
-    return tmp, y, part, sid
+    return tmp, y, part, sid, sd
 
 
 def _args(tmp, out):
@@ -122,11 +124,13 @@ def _args(tmp, out):
 
 
 def test_every_arm_runs_and_is_scored_on_the_same_held_out_stars(world, tmp_path):
-    tmp, y, part, sid = world
+    tmp, y, part, sid, sd = world
     pc.main(_args(tmp, tmp_path))
     with np.load(tmp_path / "data/stars.npz") as z:
         role, used = z["role"], np.isin(sid, z["source_id"])
     assert not used[part >= 2].any()  # CAL and TEST are not read
+    e = np.load(tmp_path / "data/e.npy")[:, [COLS.index(c) for c in XP]]
+    np.testing.assert_allclose(e, np.tile(sd[used, None], 110), rtol=1e-4)
     assert (role == pc.TRAIN).sum() == 900
     held = (role == pc.CHOOSE).sum(), (role == pc.SCORE).sum()
     assert sum(held) == 500 and min(held) > 180

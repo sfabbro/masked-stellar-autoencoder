@@ -51,7 +51,10 @@ import yaml
 from scipy.stats import t as student_t
 from sklearn.preprocessing import RobustScaler
 
-from masked_stellar_autoencoder.data.covariance_sidecar import CovarianceSidecar
+from masked_stellar_autoencoder.data.covariance_sidecar import (
+    CovarianceSidecar,
+    xp_normalisation_factor,
+)
 from masked_stellar_autoencoder.data.msa_split import (
     FREEZE,
     PARTITIONS,
@@ -200,6 +203,10 @@ def prepare(a, cfg, out: Path):
         rows = np.sort(np.random.default_rng(0).choice(rows, a.limit, replace=False))
     log(f"prepare: {len(rows)} labelled stars", np.bincount(role[rows]))
     x, e = read_table(a.table, cols, errs, rows, source_id)
+    # the table normalises its XP coefficients to G = 8.5, but not their errors
+    f = xp_normalisation_factor(x[:, columns.G])
+    for i in columns.all_xp:
+        e[:, i] /= f
     with CovarianceSidecar(a.sidecar) as sc:
         names = {"G": "phot_g", "BP": "phot_bp", "RP": "phot_rp"}
         found = sc.read(
