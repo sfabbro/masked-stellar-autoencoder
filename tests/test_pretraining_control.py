@@ -166,6 +166,49 @@ def test_every_arm_runs_and_is_scored_on_the_same_held_out_stars(world, tmp_path
         np.testing.assert_allclose(z["mean_seen"], old, rtol=1e-3)
 
 
+def test_scaler_check_scores_only_what_the_model_does_not_see():
+    rng = np.random.default_rng(0)
+    columns, n_out = pc.Columns(COLS), len(COLS) - 1
+    x = (5 + 2 * rng.normal(size=(4000, len(COLS)))).astype("f4")
+    x[:, columns.all_xp] += 3 * x[:, [columns.G]]
+    x[::3, 0] = np.nan
+    scaler = pc.fit_scaler(x)
+    xp = columns.all_xp
+    centre, scale = (torch.as_tensor(v) for v in (scaler.center_, scaler.scale_))
+
+    def constant(v):
+        assert (v[:, xp] == -9999).all(1).float().mean() > 0.85  # hidden together
+        return (torch.zeros(len(v), n_out),)
+
+    def from_g(v):  # knows how XP depends on G, and nothing about the noise
+        out = torch.zeros(len(v), n_out)
+        g = v[:, columns.G] * scale[columns.G] + centre[columns.G]
+        out[:, xp] = ((5 + 3 * g[:, None] - centre[xp]) / scale[xp]).float()
+        return (out,)
+
+    error = pc.xp_prediction_error(constant, scaler, x, columns, n_out, "cpu")
+    assert error == pytest.approx(1, abs=0.01)
+    error = pc.xp_prediction_error(from_g, scaler, x, columns, n_out, "cpu")
+    assert error == pytest.approx(1 / np.sqrt(10), abs=0.02)  # sd 2 of sqrt(2^2 + 6^2)
+    # a normal variable's mean |deviation| is 0.798 sd, and its IQR 1.349 sd
+    loss = pc.pretraining_loss(constant, scaler, x, columns, n_out, "cpu")
+    assert loss == pytest.approx(0.798 / 1.349, abs=0.01)
+
+
+def test_a_second_run_can_use_the_arrays_of_the_first(world, tmp_path):
+    tmp, *_ = world
+    first, second = tmp_path / "a", tmp_path / "b"
+    pc.main([*_args(tmp, first), "--stages", "prepare"])
+    args = [*_args(tmp, second), "--prepared", str(first / "data")]
+    args[args.index("--table") + 1] = "not read"
+    pc.main([*args, "--arms", "trees,random", "--seeds", "0"])
+    assert [p.name for p in (second / "data").iterdir()] == ["scaler.npz"]
+    r = json.loads((second / "metrics.json").read_text())
+    assert set(r["runs"]) == {"trees", "random"} and r["verdict"] == "incomplete"
+    assert set(r["scaler"]["names"]) == {"pretraining", "table"}
+    assert np.isfinite([r["scaler"]["loss"], r["scaler"]["xp_error"]]).all()
+
+
 def test_units_mismatch_between_table_and_sidecar_stops_the_run(world, tmp_path):
     tmp, *_ = world
     bad = tmp_path / "sidecar.h5"

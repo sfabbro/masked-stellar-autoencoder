@@ -3,7 +3,7 @@
 usage: pretraining_control.py --config CFG --out DIR [--table FITS] [--labels NPZ]
        [--sidecar H5] [--freeze DIR] [--checkpoint CKPT] [--arms trees,random,...]
        [--seeds 0,1,2] [--label-fraction 1.0] [--device cuda]
-       [--stages prepare,train,report]
+       [--prepared DIR] [--stages prepare,train,report]
 
 Arms, each trained on the labels as they are and again with noise added
 (``training/degrade.py``: a bright labelled star made to look like a real faint one):
@@ -17,8 +17,8 @@ and the seeds, and each picks its own encoder learning rate from the same grid.
 
 * **Inputs.** The configured features without proper motion and position, and without
   J, H, KS (the table's 2MASS values belong to other stars). Parallax in mas, as in
-  the pretraining. The scaler is the one, of a refit on the pretraining file and a fit
-  on the table, with which the checkpoint reconstructs the table better.
+  the pretraining. The scaler is the one, of the pretraining's own and a fit on the
+  table, with which the checkpoint predicts the table's hidden XP coefficients better.
   A fifth of the training stars have all XP coefficients hidden, in every arm.
 * **Stars.** ``msa-split-v1``: training on FIT. DEV, whose documented use is ranking
   ablations, is cut in two by a hash of the star (or of its group): one half chooses
@@ -31,6 +31,9 @@ and the seeds, and each picks its own encoder learning rate from the same grid.
 
 The checkpoint was pretrained on the inputs (not the labels) of nearly all XP stars,
 the scored ones included. This is also how a catalogue would be made.
+
+The report also gives the checkpoint's own loss on its validation stars, recomputed
+with each scaler: with the right one it is the value logged during the pretraining.
 
 Every output is skipped when it exists, so a stopped run continues: ``data/``,
 ``tune/*.json``, ``preds/*.npz``, ``metrics.json``, ``report.md``.
@@ -63,7 +66,7 @@ from masked_stellar_autoencoder.data.msa_split import (
     unit,
 )
 from masked_stellar_autoencoder.models.checkpoint_load import torch_load_trusted
-from masked_stellar_autoencoder.models.model import make_model
+from masked_stellar_autoencoder.models.model import TabResnetWrapper, make_model
 from masked_stellar_autoencoder.qa.stats import MIN_N, STRATA, assign, summary
 from masked_stellar_autoencoder.training.anchored_predict import encoder_input
 from masked_stellar_autoencoder.training.checkpoint_keys import autoencoder_state_dict
@@ -73,7 +76,6 @@ from masked_stellar_autoencoder.training.degrade import (
     cholesky,
     wise_errors,
 )
-from masked_stellar_autoencoder.training.pretrain_msa import fit_pretrain_scaler
 
 RUNS = Path("/arc/projects/astroai/msa/runs")
 TARGETS = ("teff", "logg", "fe_h")
@@ -171,23 +173,69 @@ def read_donors(sidecar, rows, x, e, columns: Columns, chunk=512):
     return {b: f[keep] for b, f in chol.items()}, keep
 
 
+def pretraining_columns(shard, cols, rows=None, chunk=200_000):
+    """Float32 ``cols`` of the first ``rows`` rows of a pretraining shard."""
+    n = min(len(shard), rows or len(shard))
+    parts = []
+    for lo in range(0, n, chunk):
+        block = shard[lo : min(lo + chunk, n)]
+        parts.append(
+            np.column_stack([TabResnetWrapper._clean_column(c, block[c]) for c in cols])
+        )
+    x = np.concatenate(parts)
+    x[~np.isfinite(x)] = np.nan
+    return x
+
+
+def fit_scaler(x) -> RobustScaler:
+    scaler = RobustScaler().fit(x)
+    scaler.center_ = np.nan_to_num(scaler.center_)
+    scaler.scale_ = np.where(scaler.scale_ > 0, scaler.scale_, 1.0)
+    return scaler
+
+
 @torch.no_grad()
-def reconstruction_error(model, scaler, x, columns, n_out, device) -> float:
-    """Median over columns of median |output - input|, in units of the table's IQR."""
-    xs = torch.as_tensor(scaler.transform(x).astype(np.float32))
+def hidden_errors(model, scaler, x, hide, n_out, device) -> np.ndarray:
+    """|output - input| in scaler units for the ``hide`` entries, NaN elsewhere.
+
+    ``hide``, shaped like ``x``: the entries that the model does not see. The
+    pretraining's loss covers these alone, so what the model returns for an entry it
+    does see means nothing.
+    """
+    xs = scaler.transform(x).astype(np.float32)
+    seen = torch.as_tensor(np.where(hide, np.nan, xs))
     out = torch.cat(
-        [model(encoder_input(b.to(device)))[0].cpu() for b in xs.split(4096)]
+        [model(encoder_input(b.to(device)))[0].cpu() for b in seen.split(4096)]
     ).numpy()
-    back = out * scaler.scale_[:n_out] + scaler.center_[:n_out]
-    iqr = np.subtract(*np.nanpercentile(x[:, :n_out], (75, 25), axis=0))
-    err = np.nanmedian(np.abs(back - x[:, :n_out]), axis=0) / iqr
-    return float(np.nanmedian(err[columns.all_xp]))
+    return np.where(hide[:, :n_out], np.abs(out - xs[:, :n_out]), np.nan)
+
+
+def pretraining_loss(model, scaler, x, columns, n_out, device, xp=0.9, other=0.6):
+    """The pretraining's loss on ``x``, hiding what it hid: all XP coefficients of a
+    share ``xp`` of the stars, and any other entry with probability ``other``."""
+    rng = np.random.default_rng(0)
+    hide = rng.random(x.shape) < other
+    hide[:, columns.all_xp] = rng.random((len(x), 1)) < xp
+    return float(np.nanmean(hidden_errors(model, scaler, x, hide, n_out, device)))
+
+
+def xp_prediction_error(model, scaler, x, columns, n_out, device) -> float:
+    """Error of the XP coefficients predicted from the other inputs of the arms, over
+    that of their median: mean |error| per coefficient, then the mean over
+    coefficients. At 1 the model knows nothing about them."""
+    hide = np.zeros(x.shape, bool)
+    hide[:, columns.all_xp] = True
+    hide[:, [columns.names.index(c) for c in HIDDEN if c in columns.names]] = True
+    err = hidden_errors(model, scaler, x, hide, n_out, device)[:, columns.all_xp]
+    xp = x[:, columns.all_xp]
+    spread = np.nanmean(np.abs(xp - np.nanmedian(xp, 0)), 0)
+    return float(np.mean(np.nanmean(err, 0) * scaler.scale_[columns.all_xp] / spread))
 
 
 def prepare(a, cfg, out: Path):
-    """Stage 1: ``data/`` (x.npy, e.npy, stars.npz, donors.npz, scaler.npz)."""
+    """Stage 1: ``data/`` (x.npy, e.npy, donors.npz and last stars.npz)."""
     data = out / "data"
-    if (data / "scaler.npz").exists():
+    if a.prepared or (data / "stars.npz").exists():
         return
     data.mkdir(parents=True, exist_ok=True)
     cols, errs = cfg["data"]["feature_cols"], cfg["data"]["error_cols"]
@@ -237,27 +285,39 @@ def prepare(a, cfg, out: Path):
         fe_h_core=lab["fe_h_core"][rows].astype("f4"),
     )  # fmt: skip
 
+
+def choose_scaler(a, cfg, out: Path):
+    """Stage 1, second part: ``data/scaler.npz``."""
+    path = out / "data/scaler.npz"
+    if path.exists():
+        return
     import h5py
 
-    seen = np.random.default_rng(0).permutation(fit)[:20_000]
+    arrays = a.prepared or out / "data"
+    cols = cfg["data"]["feature_cols"]
+    columns, n_out = Columns(cols), len(cfg["data"]["recon_cols"])
+    x = np.load(arrays / "x.npy", mmap_mode="r")
+    with np.load(arrays / "stars.npz") as z:
+        fit = np.flatnonzero(z["role"] == TRAIN)
+    valid = cfg["data"].get("valid_keys") or []
     with h5py.File(a.pretrain_data or cfg["data"]["datafile"], "r") as f:
-        keys = [k for k in f if k not in set(cfg["data"].get("valid_keys") or [])]
-        scalers = {"pretraining": fit_pretrain_scaler(f, keys, cols, {})}
-    table = RobustScaler().fit(x[fit])
-    table.center_ = np.nan_to_num(table.center_)
-    table.scale_ = np.where(table.scale_ > 0, table.scale_, 1.0)
-    scalers["table"] = table
+        first = next(k for k in f if k not in valid)
+        # the pretraining of July 2026 fitted its scaler on its first training shard
+        scalers = {"pretraining": fit_scaler(pretraining_columns(f[first], cols))}
+        own = [pretraining_columns(f[k], cols, 20_000) for k in valid]
+    scalers["table"] = fit_scaler(x[fit])
     model = build_encoder(cfg, a.checkpoint, "pretrained").to(a.device).eval()
-    n_out = len(cfg["data"]["recon_cols"])
-    err = {
-        k: reconstruction_error(model, s, x[seen], columns, n_out, a.device)
-        for k, s in scalers.items()
-    }
+    seen = x[np.sort(np.random.default_rng(0).permutation(fit)[:20_000])]
+    err = {k: xp_prediction_error(model, s, seen, columns, n_out, a.device)
+           for k, s in scalers.items()}  # fmt: skip
+    loss = {k: pretraining_loss(model, s, np.concatenate(own), columns, n_out, a.device)
+            if own else math.nan for k, s in scalers.items()}  # fmt: skip
     use = min(err, key=err.get)
-    log(f"prepare: XP reconstruction error (table IQR) {err}; scaler: {use}")
+    log(f"scaler: hidden XP error over that of the median {err}; loss on the"
+        f" pretraining's validation stars {loss}; used: {use}")  # fmt: skip
     save(
-        data / "scaler.npz", center=scalers[use].center_, scale=scalers[use].scale_,
-        used=use, names=list(err), reconstruction=list(err.values()),
+        path, center=scalers[use].center_, scale=scalers[use].scale_, used=use,
+        names=list(err), xp_error=list(err.values()), loss=list(loss.values()),
     )  # fmt: skip
 
 
@@ -265,7 +325,7 @@ class Data:
     """The prepared arrays, the donor bank and the scaler, for every arm."""
 
     def __init__(self, a, cfg, out: Path):
-        d = out / "data"
+        d = a.prepared or out / "data"
         self.cols = cfg["data"]["feature_cols"]
         self.columns = Columns(self.cols)
         self.device = torch.device(a.device)
@@ -273,11 +333,13 @@ class Data:
         self.e = torch.from_numpy(np.load(d / "e.npy"))
         with np.load(d / "stars.npz") as z:
             self.stars = {k: z[k] for k in z.files}
-        with np.load(d / "scaler.npz") as z:
+        with np.load(out / "data/scaler.npz") as z:
             self.center = torch.as_tensor(z["center"], dtype=torch.float32)
             self.scale = torch.as_tensor(z["scale"], dtype=torch.float32)
-            self.scaler_note = (str(z["used"]), dict(zip(z["names"].tolist(),
-                                z["reconstruction"].tolist(), strict=True)))  # fmt: skip
+            self.scaler_note = dict(
+                used=str(z["used"]), names=z["names"].tolist(),
+                xp_error=z["xp_error"].tolist(), loss=z["loss"].tolist(),
+            )  # fmt: skip
         self.center, self.scale = (t.to(self.device) for t in (self.center, self.scale))
         with np.load(d / "donors.npz") as z:
             self.donors = FaintDonors(
@@ -667,8 +729,21 @@ def markdown(r) -> str:
         f"Rule (pretraining at least {100 * r['threshold']:.0f} % better than the best arm"
         f" without it, in one group): **{r['verdict']}**.",
         "",
-        f"{r['n_train']} training stars. Input scaler: {r['scaler'][0]}"
-        f" (XP reconstruction error in table IQR: {r['scaler'][1]}).",
+        f"{r['n_train']} training stars. Input scaler: {r['scaler']['used']}.",
+        "",
+        "Does the checkpoint read its inputs as it was trained to? First column: its error"
+        " for hidden XP coefficients of the table over that of their median (1: it knows"
+        " nothing). Second: its loss on the pretraining's validation stars, to compare with"
+        " the value logged then.",
+        "",
+        "| Scaler | Hidden XP error | Pretraining loss |",
+        "|---|---|---|",
+        *(
+            f"| {k} | {e:.3f} | {v:.3f} |"
+            for k, e, v in zip(
+                *(r["scaler"][c] for c in ("names", "xp_error", "loss")), strict=True
+            )
+        ),
         "",
         "Gain: how much smaller the typical [Fe/H] error, 1.4826 median|prediction - label|,"
         " is on the scoring half of DEV (bootstrap 95 % interval).",
@@ -726,6 +801,9 @@ def main(argv=None):
     p.add_argument("--freeze", default=FREEZE)
     p.add_argument("--checkpoint", help="default: model.saved_weights of the config")
     p.add_argument("--pretrain-data", help="default: data.datafile of the config")
+    p.add_argument(
+        "--prepared", type=Path, help="data/ of an earlier run, to use its arrays"
+    )
     p.add_argument("--stages", default="prepare,train,report")
     default_arms = ",".join(arm_name(s, n) for s in STARTS for n in (False, True))
     p.add_argument("--arms", default=default_arms)
@@ -737,12 +815,12 @@ def main(argv=None):
     p.add_argument("--donors", type=int, default=40_000)
     p.add_argument("--noise-share", type=float, default=0.5)
     p.add_argument("--hide-xp", type=float, default=0.2)
-    p.add_argument("--lrs", default="1e-4,3e-4,1e-3")
+    p.add_argument("--lrs", default="3e-5,1e-4,3e-4,1e-3")
     p.add_argument("--steps", type=int, default=20_000)
     p.add_argument("--tune-steps", type=int, default=3_000)
     p.add_argument("--eval-every", type=int, default=1_000)
     p.add_argument("--batch", type=int, default=4_096)
-    p.add_argument("--trees", type=int, default=1_000, help="most boosting rounds")
+    p.add_argument("--trees", type=int, default=5_000, help="most boosting rounds")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = p.parse_args(argv)
     a.lrs = [float(v) for v in a.lrs.split(",")]
@@ -756,6 +834,7 @@ def main(argv=None):
     stages = a.stages.split(",")
     if "prepare" in stages:
         prepare(a, cfg, a.out)
+        choose_scaler(a, cfg, a.out)
     data = Data(a, cfg, a.out)
     if "train" in stages:
         for arm in arms:

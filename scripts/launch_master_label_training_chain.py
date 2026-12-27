@@ -1791,6 +1791,32 @@ STEPS["pretraining-control"] = dict(
     ),
     files=[MS_V10[1]],
 )
+# The same experiment on the arrays of that run, with three things corrected: the input
+# scaler is chosen by what the checkpoint predicts for hidden XP coefficients, the trees
+# may grow until they stop improving, and the learning rates go down to 3e-5. The check
+# reads the scalers and the checkpoint only (CPU, minutes): with the pretraining's own
+# scaler the loss should be the 0.838 logged at epoch 26.
+_CONTROL_2 = (
+    f"python -u scripts/pretraining_control.py --config {MS_V10[1]}"
+    f" --prepared {ROOT}pretraining_control_20261224/data --freeze {ROOT}msa_split_v1"
+    ' --out "$experiment_output"'
+)
+STEPS["pretraining-control-check"] = dict(
+    run_id="pretraining_control_check_20261226",
+    gpu=0,
+    ram=48,
+    cpu=8,
+    command=_CONTROL_2 + " --device cpu --stages prepare",
+    files=[MS_V10[1]],
+)
+STEPS["pretraining-control-2"] = dict(
+    run_id="pretraining_control_20261226",
+    gpu=1,
+    ram=64,
+    cpu=8,
+    command=_CONTROL_2 + " --device cuda",
+    files=[MS_V10[1]],
+)
 
 
 def pushed_head() -> tuple[str, str]:
