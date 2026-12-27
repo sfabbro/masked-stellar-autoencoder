@@ -1,0 +1,24 @@
+{
+  "run_id": "pretraining_control_20261224",
+  "attempt": 2,
+  "output": "/arc/projects/astroai/msa/runs/pretraining_control_20261224",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/pretraining_control_20261224-attempt-2",
+  "source_commit": "b7bc840bbbbe9b8b663938d56e179a4193c436aa",
+  "branch": "wip/project-thread-i4xgrw",
+  "command": "python -u scripts/pretraining_control.py --config configs/finetune-multisurvey-20261121-v10.yaml --table /arc/projects/astroai/msa/runs/multisurvey_table_20261117_v5/finetune.fits --labels /arc/projects/astroai/msa/runs/likelihood_head_s1_v10_20261121/labels.npz --sidecar /arc/projects/astroai/msa/runs/covariance_sidecar_20261120/sidecar_table.h5 --freeze /arc/projects/astroai/msa/runs/msa_split_v1 --device cuda --out \"$experiment_output\"",
+  "utc": "2026-12-27T00:07:51.604466+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "rveauh41"
+  ],
+  "resources": {
+    "gpu": 1,
+    "cores": 8,
+    "ram": 64
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {
+    "configs/finetune-multisurvey-20261121-v10.yaml": "7e57eebf11267bebfd9d9777b7f746352f6e1cb0c7806d5311110678ccadc70c"
+  },
+  "payload_sha256": "27cec27f081ac659b40522dc1e838e5c87dcffb4843029872918e3493767ba22"
+}
