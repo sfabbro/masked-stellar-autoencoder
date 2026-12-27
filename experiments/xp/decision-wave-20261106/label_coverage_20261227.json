@@ -1,0 +1,22 @@
+{
+  "run_id": "label_coverage_20261227",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/label_coverage_20261227",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/label_coverage_20261227",
+  "source_commit": "be9de982ebaf9c68ca559a1a79596cbb7c7979b6",
+  "branch": "wip/project-thread-i4xgrw",
+  "command": "python -u scripts/label_coverage.py --workers 14 --release /arc/projects/astroai/sensus/release/20261227b --predictions /arc/projects/astroai/msa/runs/pretraining_control_20261224 --out \"$experiment_output\"",
+  "utc": "2026-12-27T15:54:25.300072+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "gnczalgj"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 16,
+    "ram": 96
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "cd0037c9ab0d8c7807561ac10ae107ac6f87f568551f075d82c23e5973483711"
+}
