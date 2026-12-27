@@ -1,0 +1,24 @@
+{
+  "run_id": "pretraining_control_check_20261226",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/pretraining_control_check_20261226",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/pretraining_control_check_20261226",
+  "source_commit": "af7c244c1ca311a2d333617b563b718e2df0e906",
+  "branch": "wip/project-thread-i4xgrw",
+  "command": "python -u scripts/pretraining_control.py --config configs/finetune-multisurvey-20261121-v10.yaml --prepared /arc/projects/astroai/msa/runs/pretraining_control_20261224/data --freeze /arc/projects/astroai/msa/runs/msa_split_v1 --out \"$experiment_output\" --device cpu --stages prepare",
+  "utc": "2026-12-27T03:39:58.562318+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "xmxlcrpp"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 8,
+    "ram": 48
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {
+    "configs/finetune-multisurvey-20261121-v10.yaml": "7e57eebf11267bebfd9d9777b7f746352f6e1cb0c7806d5311110678ccadc70c"
+  },
+  "payload_sha256": "d9437a9f6dbbd2ab612a6754e93539361c1d5d869c21bd90978189cc902929dd"
+}
