@@ -1855,6 +1855,25 @@ STEPS["abundance-signal"] = dict(
     files=[MS_V10[1]],
 )
 
+# The v11 network on the labels of all usable sensus catalogues at once, with a learned
+# map from the common scale to each of them (scripts/train_labels_v11.py). Three arms:
+# maps that training may move, the same maps fixed, and no maps. One GPU slice; reads
+# the release and the prepared arrays of the pretraining control.
+STEPS["labels-v11"] = dict(
+    run_id="labels_v11_20261228",
+    gpu=1,
+    ram=48,  # 84 million rows of labels, and 5 GB of inputs
+    cpu=8,
+    command=(
+        "python -u scripts/train_labels_v11.py --labels configs/labels-v11.yaml"
+        f" --config {MS_V10[1]}"
+        f" --prepared {ROOT}pretraining_control_20261224/data"
+        f" --freeze {ROOT}msa_split_v1"
+        ' --device cuda --workers 8 --out "$experiment_output"'
+    ),
+    files=[MS_V10[1]],
+)
+
 
 def pushed_head() -> tuple[str, str]:
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()

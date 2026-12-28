@@ -1,0 +1,175 @@
+# Inputs of scripts/train_labels_v11.py: which published labels teach the v11 network.
+release: "20261227"
+lock_sha256: bc4de52064a29cc3ccab25f7b8b6c734746001cdeaeb9fcde5858a2f8bf1aaa3
+
+# Catalogues whose values are the common scale of a label: their map is the identity.
+references:
+  teff:  # infrared flux method
+  - casagrande2010_irfm
+  - casagrande2011_gcs
+  - gonzalez_hernandez2009_dwarfs
+  - gonzalez_hernandez2009_giants
+  - ramirez2005_irfm
+  logg:  # asteroseismology
+  - apokasc3
+  - apok2
+  - apok2_apokasc2
+  - apok2_metal_poor
+  - apok2_rc
+  - apokasc_dwarfs
+  - apokasc_dwarfs_sdss
+  - chaplin2014_seismic
+  - chaplin2014_seismic_spec
+  - sreenivas2026_tess
+  - yu2018_kepler
+  fe_h:  # high-resolution spectroscopy
+  - aoki2013_segue
+  - bensby2014
+  - ezzeddine2020_rpa
+  - gaia_eso_dr5_1
+  - jinabase_2021
+  - kirby2010_highres
+  - li2022_lamost_subaru
+  - pastel_2020
+  - roederer2014
+  - rpa_hansen2018
+  - rpa_holmbeck2020
+  - saga_mw
+  - sakari2018_rpa
+  - smss_yong2021
+  - yong2013_literature
+  - yong2013_program
+  # high-resolution abundances: [alpha/Fe] is the mean of Mg, Si, Ca and Ti over iron
+  alpha:
+  - adibekyan2012_harps
+  - bensby2014
+  - brewer2016_spocs
+  - brewer2018_koi
+  - dasilva2015_planets
+  - jinabase_2021
+  - luck2017_north
+  - luck2018_south
+  - mikolaitis2019
+  - reddy2003_disc
+  - reddy2006_thickdisc
+  - rice2020_hires
+  - tautvaisiene2020
+  - tautvaisiene2022
+  c_fe:
+  - brewer2016_spocs
+  - brewer2018_koi
+  - dasilva2015_planets
+  - jinabase_2021
+  - luck2015_giants
+  - nissen2014_disk
+  - nissen2014_halo
+  - plotnikova2024_harpsn
+  - reddy2003_disc
+  - reddy2006_thickdisc
+  - rice2020_hires
+  - tautvaisiene2020
+  - tautvaisiene2022
+  - yoon2016_cemp
+
+# Columns of a catalogue's own table; what they hold ([X/Fe], [X/H], A(X)), their errors
+# and flags come from the release's registry. ``good``: the value of a usable flag.
+alpha_columns:
+  adibekyan2012_harps: ["[Mg/H]", "[Si/H]", "[Ca/H]", "[TiI/H]"]
+  bensby2014: [Mg/Fe, Si/Fe, Ca/Fe, Ti/Fe]
+  brewer2016_spocs: ["[Mg/H]", "[Si/H]", "[Ca/H]", "[Ti/H]"]
+  brewer2018_koi: ["[Mg/H]", "[Si/H]", "[Ca/H]", "[Ti/H]"]
+  dasilva2015_planets: ["[Mg/Fe]", "[Si/Fe]", "[Ca/Fe]", "[Ti/Fe]"]
+  jinabase_2021: [Mg, Si, Ca, Ti]
+  luck2017_north: ["[Mg/H]", "[Si/H]", "[Ca/H]", "[Ti/H]"]
+  luck2018_south: ["[Mg/H]", "[Si/H]", "[Ca/H]", "[Ti/H]"]
+  mikolaitis2019: ["[MgI/FeI]", "[SiI/FeI]", "[CaI/FeI]", "[TiI/FeI]"]
+  reddy2003_disc: ["[Mg/Fe]", "[Si/Fe]", "[Ca/Fe]", "[Ti/Fe]"]
+  reddy2006_thickdisc: ["[Mg/Fe]", "[Si/Fe]", "[Ca/Fe]", "[Ti/Fe]"]
+  rice2020_hires: [Mg/H, Si/H, Ca/H, Ti/H]
+  tautvaisiene2020: ["[MgI/H]", "[SiI/H]", "[CaI/H]", "[TiI/H]"]
+  tautvaisiene2022: ["[MgI/H]", "[SiI/H]", "[CaI/H]", "[TiI/H]"]
+carbon_columns:
+  apogee_dr17: {column: C_FE, good: 0}
+  brewer2016_spocs: {column: "[C/H]"}
+  brewer2018_koi: {column: "[C/H]"}
+  dasilva2015_planets: {column: "[C/Fe]"}
+  gaia_eso_dr5_1: {column: C1}
+  galah_dr4: {column: c_fe, good: 0}
+  jinabase_2021: {column: C}
+  lamost_dr12_mrs_cnn: {column: c_fe}
+  luck2015_giants: {column: C2}
+  nissen2014_disk: {column: "[C/H]"}
+  nissen2014_halo: {column: "[C/H]"}
+  pigs_aat: {column: "[C/Fe]F"}
+  plotnikova2024_harpsn: {column: "[CI/H]"}
+  reddy2003_disc: {column: "[C/Fe]"}
+  reddy2006_thickdisc: {column: "[C/Fe]"}
+  rice2020_hires: {column: C/H}
+  sdss_dr19_astra_aspcap: {column: c_h, good: 0}
+  sdss_dr20_payne4gain: {column: p4g_nlte_cfe, good: 0}
+  sun2026_apogee: {column: "[C/H]"}
+  tautvaisiene2020: {column: "[CI/H]"}
+  tautvaisiene2022: {column: "[CI/H]"}
+  ting2019_payne: {column: "[C/H]"}
+  wang2023_lamost_mrs: {column: "[C/Fe]", good: 0}
+  xiang2019_ddpayne: {column: "[C/Fe]", good: 1}
+  xiong2022_rrnet: {column: CH}
+  yoon2016_cemp: {column: "[C/Fe]"}
+solar: {C: 8.43, Mg: 7.60, Si: 7.51, Ca: 6.34, Ti: 4.95}  # Asplund et al. (2009)
+
+exclude:
+# [Fe/H] of these pipelines on APOGEE spectra saturates already near -1.3
+- sdss_dr19_astra_apogeenet
+- sdss_dr19_astra_astronn
+- sdss_dr19_astra_thepayne
+- sdss_dr17_apogeenet2
+- sdss_dr17_astronn
+# reads the spectra of several other surveys again, so it cannot share their one vote
+- shen_speagle_ho2026
+
+# Dependency groups that analyse the same spectra, or repeat each other's values, under
+# different names: together they have one vote per star.
+same_data:
+- [apogee-dr17-aspcap, apogee_spectra_aspcap, apogee_spectra_m67]
+- [boss_spectra_astra, sdss-dr20-bossnet-081, boss_spectra_clam, boss_spectra_corv]
+- [desi-dr1-rvspecfit, desi_mws_spectra]
+- [gaia-dr3-gspspec, gaia_rvs_spectra]
+- [galah-dr4, galah_spectra]
+- [lamost-dr12v2-lrs-lasp, lamost_lrs_spectra]
+- [lamost-dr12v2-mrs-lasp, lamost_mrs_kepler]
+- [pastel_literature, literature_highres_compilation]
+
+# Published ranges that the maps can describe; a row outside in Teff or log g is left out.
+range:
+  teff: [3000, 12000]
+  logg: [-0.5, 5.5]
+  fe_h: [-6, 1]
+  alpha: [-0.8, 1.2]
+  c_fe: [-1.5, 4]
+# The grid of these pipelines ends here: a lower [Fe/H] only says "lower than this".
+floor:
+  apogee_dr17: -2.2
+  lamost_dr12_lrs: -2.2
+  lamost_dr12_mrs: -2.2
+  rave_dr6: -1.7
+  sdss_dr19_astra_aspcap: -2.2
+# Highest Teff of a catalogue made for cool stars.
+hottest: {sdss_dr20_astra_slam: 3800}
+
+fewest: 30  # stars of a catalogue
+enough: 10000  # shared stars per catalogue for the first maps
+learn_from: 20000  # training stars of a catalogue whose map the network may move
+
+shared: {steps: 1500, batch: 4000, components: 8, rounds: 6}
+model: {}  # v11/config.py: ModelConfig
+train:
+  epochs: 8
+  batch: 4096
+  lr: 3.0e-4
+  warm: 0.05  # share of the steps in which the learning rate rises
+  map_lr: 1.0e-2
+  weight_decay: 0.01
+  components: 3
+  faint: 0.5  # share of stars made to look like fainter ones
+  hide_xp: 0.2  # share of stars without XP coefficients
+  checks: 16  # looks at the CHOOSE stars
