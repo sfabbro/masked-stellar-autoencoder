@@ -12,17 +12,22 @@ seeing them. Here a model predicts the abundances of one survey from
 * ``spectrum``: the same and the XP coefficients.
 
 Two learners do this on the same stars: boosted trees, one per abundance, and a residual
-network that predicts the abundances together and sees each star at many brightnesses.
+network that predicts the abundances together, sees each star at many brightnesses, and
+shrinks every input by its error, so that noise cannot pass for signal.
 
 Each prediction is a Laplace distribution: a value and a width. This gives the
 information of a star's data:
 
-* **claimed**: log2(width of the guess / width of the prediction), known for any star.
-  0 is a guess, 1 halves the uncertainty;
+* **claimed**: the Kullback-Leibler divergence of the prediction from the guess in bits,
+  known for any star. It is 0 if the data change nothing, and grows when they narrow the
+  value or move it. If the widths are right, its mean over many stars is the mean of
+  log2(width of the guess / width of the prediction): 1 bit halves the uncertainty. The
+  width alone would miss a rare star that its spectrum moves far from the guess;
 * **real**: the mean gain in log2 likelihood of the label over the guess, on held-out
   stars. A width that is too small lowers it, so an overconfident model cannot win.
 
-Stars binned by the claimed bits must show the same real bits. Two more checks:
+The claimed bits are the expected real bits, so stars binned by the first must show the
+same of the second. Two more checks:
 
 * **Fainter stars.** The same with every star made to look like a real star of a random
   fainter magnitude (``training/degrade.py``).
@@ -49,6 +54,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -93,7 +99,7 @@ TEFF = (0, 4500, 5200, 6000, 1e5)
 FE_H = (-9, -2.5, -2, -1, -0.5, 9)
 G = (0, 14, 15, 16, 17, 18)
 PASS = 0.10
-BITS = (-9, 0.05, 0.15, 0.3, 0.5, 0.75, 1, 1.5, 9)  # claimed
+BITS = (0, 0.02, 0.05, 0.1, 0.2, 0.4, 0.7, 1, 2, 99)  # claimed
 WIDTHS = (0.005, 1.0)  # dex
 MIN_STARS = 200
 BOOT = 500
@@ -175,66 +181,78 @@ def fold_of(source_id, split: MsaSplit, folds: int) -> np.ndarray:
 
 
 def degraded(x, e, donors: FaintDonors, seed: int, batch=65_536):
-    """A fainter copy of every star."""
+    """A fainter copy of every star, and its errors."""
     gen = torch.Generator().manual_seed(seed)
-    return np.concatenate([
+    parts = [
         donors.degrade(torch.from_numpy(x[i : i + batch]),
-                       torch.from_numpy(e[i : i + batch]), gen)[0].numpy()
+                       torch.from_numpy(e[i : i + batch]), gen)
         for i in range(0, len(x), batch)
-    ])  # fmt: skip
+    ]  # fmt: skip
+    return tuple(torch.cat(p).numpy() for p in zip(*parts, strict=True))
 
 
-def features(stars: dict, x, cols, arm: str):
-    """Labels, context, colours and coefficients of an arm; ``x`` array or tensor."""
+def features(label, x, cols, arm: str, e=None):
+    """Labels, context, colours and coefficients of an arm, from arrays or tensors.
+
+    With ``e``, the errors of ``x``, their errors instead (0 for the labels).
+    """
     c = Columns(cols)
     skip = {*(cols.index(k) for k in (*HIDDEN, *CONTEXT) if k in cols)}
     use = [cols.index(k) for k in CONTEXT if k in cols]
     mags = [i for i in c.mags if i not in skip]
     lib = torch if isinstance(x, torch.Tensor) else np
-    out = [stars["label"], x[:, use]]
-    if arm != "guess":
-        out.append(x[:, mags] - x[:, [c.G]])
-    if arm == "spectrum":
-        out.append(x[:, c.all_xp])
-    return lib.concatenate(out, 1)
+    if e is None:
+        out = [label, x[:, use], x[:, mags] - x[:, [c.G]], x[:, c.all_xp]]
+    else:
+        e = lib.nan_to_num(e)
+        both = lib.sqrt(e[:, mags] ** 2 + e[:, [c.G]] ** 2)
+        out = [lib.zeros_like(label), e[:, use], both, e[:, c.all_xp]]
+    return lib.concatenate(out[: 2 + ARMS.index(arm)], 1)
 
 
 # ---------------------------------------------------------------- learners
-# learn_*(stars, role, x of each light, e, donors, cols, targets, args) returns
-# predict(stars, x, light) -> {arm: {target: (value, width)}} and a note for the log.
+# learn_*(stars, role, sky, donors, cols, targets, args), with sky the inputs and errors
+# of each light, returns predict(label, x, e, light) -> {arm: {target: (value, width)}}
+# and a note for the log.
 
 
-def learn_trees(s, role, x, e, donors, cols, targets, a):
+def learn_trees(s, role, sky, donors, cols, targets, a):
     from sklearn.ensemble import HistGradientBoostingRegressor as Trees
 
     common = dict(l2_regularization=1.0, early_stopping=True, random_state=0)
     fits = {}
     for light in LIGHTS:
         for arm in ARMS:
-            X = features(s, x[light], cols, arm)
+            X = features(s["label"], sky[light][0], cols, arm)
             for t in targets:
                 y, ok = s[t], np.isfinite(s[t])
                 train, stop = ok & (role == TRAIN), ok & (role == CHOOSE)
-                value = Trees(max_iter=a.trees, learning_rate=0.08, max_leaf_nodes=31,
-                              min_samples_leaf=50, n_iter_no_change=20, **common)  # fmt: skip
-                value.fit(X[train], y[train], X_val=X[stop], y_val=y[stop])
+                # the trees cannot bin a column with hardly any value
+                seen = np.isfinite(X[train]).sum(0), np.isfinite(X[stop]).sum(0)
+                use = np.minimum(*seen) >= 20
+                # the median, which is what a Laplace distribution asks for
+                value = Trees(loss="absolute_error", max_iter=a.trees, learning_rate=0.08,
+                              max_leaf_nodes=31, min_samples_leaf=50,
+                              n_iter_no_change=20, **common)  # fmt: skip
+                value.fit(
+                    X[train][:, use], y[train], X_val=X[stop][:, use], y_val=y[stop]
+                )
                 # The gamma loss on |error| is the likelihood of a Laplace width.
-                miss = np.abs(value.predict(X[stop]) - y[stop])
+                miss = np.abs(value.predict(X[stop][:, use]) - y[stop])
                 width = Trees(loss="gamma", max_iter=min(a.trees, 200),
                               learning_rate=0.05, max_leaf_nodes=8, min_samples_leaf=100,
                               validation_fraction=0.2, n_iter_no_change=10, **common)  # fmt: skip
-                width.fit(X[stop], np.maximum(miss, 1e-4))
-                fits[light, arm, t] = value, width
+                width.fit(X[stop][:, use], np.maximum(miss, 1e-4))
+                fits[light, arm, t] = value, width, use
 
-    def predict(stars, x, light):
+    def predict(label, x, e, light):
         out = {}
         for arm in ARMS:
-            X = features(stars, x, cols, arm)
-            out[arm] = {
-                t: (fits[light, arm, t][0].predict(X),
-                    np.clip(fits[light, arm, t][1].predict(X), *WIDTHS))
-                for t in targets
-            }  # fmt: skip
+            X, out[arm] = features(label, x, cols, arm), {}
+            for t in targets:
+                value, width, use = fits[light, arm, t]
+                out[arm][t] = (value.predict(X[:, use]),
+                               np.clip(width.predict(X[:, use]), *WIDTHS))  # fmt: skip
         return out
 
     note = {f"{light}, {arm}, {t}": int(f[0].n_iter_)
@@ -261,8 +279,9 @@ class Network(torch.nn.Module):
         self.register_buffer("a", torch.zeros(n_out))
         self.register_buffer("b", torch.ones(n_out))
 
-    def forward(self, x):
-        z = ((x - self.center) / self.scale).clamp(-10, 10)
+    def forward(self, x, e):
+        z = (x - self.center) / self.scale
+        z = (z / (1 + (e / self.scale) ** 2)).clamp(-10, 10)
         z = torch.cat([torch.nan_to_num(z), torch.isnan(z).float()], 1)
         z = self.first(z)
         for block in self.blocks:
@@ -296,30 +315,32 @@ def set_widths(net, value, log_w, y):
     net.b.copy_(b.detach())
 
 
-def learn_network(s, role, x, e, donors, cols, targets, a):
+def learn_network(s, role, sky, donors, cols, targets, a):
     y = torch.from_numpy(np.column_stack([s[t] for t in targets])).float()
     label = torch.from_numpy(s["label"])
-    seen, err = torch.from_numpy(x[LIGHTS[0]]), torch.from_numpy(e)
+    sky = {k: tuple(torch.from_numpy(q) for q in v) for k, v in sky.items()}
+    seen, err = sky[LIGHTS[0]]
     any_y = torch.isfinite(y).any(1).numpy()
     train = torch.from_numpy(np.flatnonzero(any_y & (role == TRAIN)))
     stop = torch.from_numpy(np.flatnonzero(any_y & (role == CHOOSE)))
     batch = min(2048, max(len(train) // 8, 1))
-    steps = int(np.clip(60 * len(train) // batch, min(1500, a.steps), a.steps))
+    steps = int(np.clip(120 * len(train) // batch, min(2000, a.steps), a.steps))
     nets, note = {}, {}
+
+    def inputs(arm, label, x, e):
+        return features(label, x, cols, arm), features(label, x, cols, arm, e)
+
     for arm in ARMS:
         torch.manual_seed(0)
         gen = torch.Generator().manual_seed(0)
-
-        def arm_input(rows, x):
-            return features({"label": label[rows]}, x, cols, arm)  # noqa: B023
-
-        held = torch.cat(
-            [arm_input(stop, torch.from_numpy(x[k])[stop]) for k in LIGHTS]
-        )
+        held = inputs(arm, label[stop].repeat(len(LIGHTS), 1),
+                      *(torch.cat([sky[k][i][stop] for k in LIGHTS]) for i in (0, 1)))  # fmt: skip
         y_held = y[stop].repeat(len(LIGHTS), 1)
         some = train[torch.randperm(len(train), generator=gen)[:50_000]]
-        X = arm_input(some, seen[some]).numpy()
-        q = np.nan_to_num(np.nanpercentile(X, (16, 50, 84), axis=0))
+        X = features(label[some], seen[some], cols, arm).numpy()
+        with warnings.catch_warnings():  # a column without any value
+            warnings.simplefilter("ignore", RuntimeWarning)
+            q = np.nan_to_num(np.nanpercentile(X, (16, 50, 84), axis=0))
         scale = np.where(q[2] > q[0], (q[2] - q[0]) / 2, 1.0)
         net = Network(torch.from_numpy(q[1]).float(), torch.from_numpy(scale).float(),
                       len(targets))  # fmt: skip
@@ -328,10 +349,10 @@ def learn_network(s, role, x, e, donors, cols, targets, a):
         best, best_at, state = np.inf, 0, None
         for step in range(1, steps + 1):
             rows = train[torch.randint(len(train), (batch,), generator=gen)]
-            xb, half = seen[rows], batch // 2
-            faint, _ = donors.degrade(xb[:half], err[rows[:half]], gen)
-            out = net(arm_input(rows, torch.cat([faint, xb[half:]])))
-            loss = laplace_loss(*out, y[rows]).sum()
+            xb, eb, half = seen[rows], err[rows], batch // 2
+            faint = donors.degrade(xb[:half], eb[:half], gen)
+            xb, eb = torch.cat([faint[0], xb[half:]]), torch.cat([faint[1], eb[half:]])
+            loss = laplace_loss(*net(*inputs(arm, label[rows], xb, eb)), y[rows]).sum()
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -340,7 +361,7 @@ def learn_network(s, role, x, e, donors, cols, targets, a):
             if step % max(steps // 25, 1) == 0 or step == steps:
                 net.eval()
                 with torch.no_grad():
-                    now = float(laplace_loss(*net(held), y_held).sum())
+                    now = float(laplace_loss(*net(*held), y_held).sum())
                 net.train()
                 if now < best:
                     best, best_at = now, step
@@ -348,16 +369,17 @@ def learn_network(s, role, x, e, donors, cols, targets, a):
         net.load_state_dict(state)
         net.eval()
         with torch.no_grad():
-            out = net(held)
+            out = net(*held)
         set_widths(net, *out, y_held)
         nets[arm], note[arm] = net, f"best at {best_at} of {steps}"
 
-    def predict(stars, x, light):
+    def predict(label, x, e, light):
+        label, x, e = (torch.from_numpy(q) for q in (label, x, e))
         out = {}
         for arm, net in nets.items():
-            X = torch.from_numpy(features(stars, x, cols, arm))
             with torch.no_grad():
-                parts = [net(q) for q in X.split(65_536)]
+                parts = [net(*inputs(arm, *q)) for q in
+                         zip(*(k.split(65_536) for k in (label, x, e)), strict=True)]  # fmt: skip
             value, width = (
                 torch.cat(k).double().numpy() for k in zip(*parts, strict=True)
             )
@@ -377,6 +399,15 @@ LEARNERS = {"trees": learn_trees, "network": learn_network}
 def bits(miss, width, miss_0, width_0):
     """Gain in log2 Laplace likelihood over the guess (``_0``), per star."""
     nats = np.log(width_0 / width) + np.abs(miss_0) / width_0 - np.abs(miss) / width
+    return nats / np.log(2)
+
+
+def divergence(value, width, value_0, width_0):
+    """Kullback-Leibler divergence, in bits, of one Laplace distribution from another
+    (``_0``): the expected ``bits`` if the first is right."""
+    move = np.abs(value - value_0)
+    nats = np.log(width_0 / width) - 1
+    nats += (width * np.exp(-move / width) + move) / width_0
     return nats / np.log(2)
 
 
@@ -413,7 +444,10 @@ def score(stars, target, pred, width, use, g=None) -> dict:
     use = use & np.isfinite(y)
     miss = {a: pred[a] - y for a in ARMS}
     real = {a: bits(miss[a], width[a], miss["guess"], width["guess"]) for a in ARMS[1:]}
-    claim = {a: np.log2(width["guess"] / width[a]) for a in ARMS[1:]}
+    claim = {
+        a: divergence(pred[a], width[a], pred["guess"], width["guess"])
+        for a in ARMS[1:]
+    }
     out = dict(groups=[], claimed=[])
     for name, m in groups(stars, g).items():
         m = m & use
@@ -517,7 +551,7 @@ def main(argv=None):
     p.add_argument("--surveys", default=",".join(SURVEYS))
     p.add_argument("--learners", default=",".join(LEARNERS))
     p.add_argument("--trees", type=int, default=3000)
-    p.add_argument("--steps", type=int, default=10_000)
+    p.add_argument("--steps", type=int, default=20_000)
     p.add_argument("--workers", type=int, default=8)
     a = p.parse_args(argv)
     (a.out / "preds").mkdir(parents=True, exist_ok=True)
@@ -544,17 +578,45 @@ def main(argv=None):
         (a.out / "metrics.json").write_text(json.dumps(result, indent=1))
         (a.out / "report.md").write_text(markdown(result))
 
+    def confirm(name):
+        """The carry-over between a survey and those before it."""
+        for (learner, learned), predict in models.items():
+            n_folds, own = SURVEYS[learned]["folds"], SURVEYS[learned]["targets"]
+            for checked, s in surveys.items():
+                shared = [t for t in own if t in SURVEYS[checked]["targets"]]
+                if name not in (checked, learned) or checked == learned or not shared:
+                    continue
+                # held out by both: the fold that the first run of ``learned`` scores
+                use = fold_of(s["source_id"], split, n_folds) == 0
+                use &= s["fold"] < SURVEYS[checked]["runs"]
+                there = predict(s["label"], *s["sky"], LIGHTS[0])
+                for t in shared:
+                    f = a.out / f"preds/{learner}_{checked}_{t}_as_observed.npz"
+                    own_guess = np.full(len(use), np.nan)
+                    with np.load(f) as z:
+                        own_guess[s["fold"] < SURVEYS[checked]["runs"]] = z["guess"]
+                    excess = there["spectrum"][t][0] - there["guess"][t][0]
+                    measured = s[t] - own_guess
+                    k = use & np.isfinite(measured)
+                    for kind, m in (("giants", s["logg"] < GIANT),
+                                    ("dwarfs", s["logg"] >= GIANT)):  # fmt: skip
+                        result["carry_over"].append(
+                            dict(target=t, learner=learner, learned=learned,
+                                 checked=checked, kind=kind)
+                            | carry_over(excess[k & m], measured[k & m])
+                        )  # fmt: skip
+
     for name in names:
         s = join(tables[name], source_id)
         order = np.argsort(s["row"])  # the arrays are read in file order
         s = {k: v[order] for k, v in s.items()}
         s["label"] = np.column_stack([s[p] for p in PARAMETERS]).astype(np.float32)
         e = np.array(e_all[s["row"]])
-        x = {LIGHTS[0]: np.array(x_all[s["row"]])}
-        x[LIGHTS[1]] = degraded(x[LIGHTS[0]], e, donors, seed=1)
+        sky = {LIGHTS[0]: (np.array(x_all[s["row"]]), e)}
+        sky[LIGHTS[1]] = degraded(*sky[LIGHTS[0]], donors, seed=1)
         n_folds, targets = SURVEYS[name]["folds"], SURVEYS[name]["targets"]
         fold = fold_of(s["source_id"], split, n_folds)
-        surveys[name] = s | {"x": x[LIGHTS[0]], "fold": fold}
+        surveys[name] = s | {"sky": sky[LIGHTS[0]], "fold": fold}
         scored = fold < SURVEYS[name]["runs"]
         result["stars"][name] = {
             t: dict(all=int(np.isfinite(s[t]).sum()),
@@ -568,14 +630,14 @@ def main(argv=None):
                 role = np.full(len(fold), TRAIN)
                 role[fold == run], role[fold == (run + 1) % n_folds] = SCORE, CHOOSE
                 predict, note = LEARNERS[learner](
-                    s, role, x, e, donors, cols, targets, a
+                    s, role, sky, donors, cols, targets, a
                 )
                 log(name, learner, "run", run, note)
                 result["fits"][f"{learner}|{name}|{run}"] = note
                 mine = role == SCORE
                 for light in LIGHTS:
-                    some = {"label": s["label"][mine]}
-                    for arm, q in predict(some, x[light][mine], light).items():
+                    some = (s["label"][mine], *(q[mine] for q in sky[light]))
+                    for arm, q in predict(*some, light).items():
                         for t in targets:
                             pred[light, arm, t][:, mine] = q[t]
                 if run == 0:
@@ -585,7 +647,7 @@ def main(argv=None):
                     value, width = (
                         {arm: pred[light, arm, t][i] for arm in ARMS} for i in (0, 1)
                     )
-                    g = x[light][:, columns.G]
+                    g = sky[light][0][:, columns.G]
                     result["scores"][f"{learner}|{name}|{t}|{light}"] = score(
                         s, t, value, width, scored, None if light == LIGHTS[0] else g
                     )
@@ -597,33 +659,8 @@ def main(argv=None):
                         **{f"width_{k}": v[scored] for k, v in width.items()},
                     )  # fmt: skip
             report()
-
-    for (learner, learned), predict in models.items():
-        n_folds, own = SURVEYS[learned]["folds"], SURVEYS[learned]["targets"]
-        for checked, s in surveys.items():
-            shared = [t for t in own if t in SURVEYS[checked]["targets"]]
-            if checked == learned or not shared:
-                continue
-            # held out by both: the fold that the first run of ``learned`` scores
-            use = fold_of(s["source_id"], split, n_folds) == 0
-            use &= s["fold"] < SURVEYS[checked]["runs"]
-            there = predict(s, s["x"], LIGHTS[0])
-            for t in shared:
-                f = a.out / f"preds/{learner}_{checked}_{t}_as_observed.npz"
-                own_guess = np.full(len(use), np.nan)
-                with np.load(f) as z:
-                    own_guess[s["fold"] < SURVEYS[checked]["runs"]] = z["guess"]
-                excess = there["spectrum"][t][0] - there["guess"][t][0]
-                measured = s[t] - own_guess
-                k = use & np.isfinite(measured)
-                for kind, m in (("giants", s["logg"] < GIANT),
-                                ("dwarfs", s["logg"] >= GIANT)):  # fmt: skip
-                    result["carry_over"].append(
-                        dict(target=t, learner=learner, learned=learned,
-                             checked=checked, kind=kind)
-                        | carry_over(excess[k & m], measured[k & m])
-                    )  # fmt: skip
-    report()
+        confirm(name)
+        report()
     log("done")
 
 

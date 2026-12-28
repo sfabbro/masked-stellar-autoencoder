@@ -1838,9 +1838,10 @@ STEPS["label-coverage"] = dict(
 # How many bits do the XP coefficients add on [Mg/Fe] and [C/Fe] beyond Teff, log g and
 # [Fe/H], for boosted trees and for a network (scripts/abundance_signal.py)? CPU only;
 # reads the prepared arrays of the pretraining control and the surveys' own tables, and
-# writes small files. Run abundance_signal_20261228b was the trees alone (3aac582).
+# writes small files. Earlier runs: 20261228b, trees alone (3aac582); 20261228c, without
+# the metal-poor survey (310e82c).
 STEPS["abundance-signal"] = dict(
-    run_id="abundance_signal_20261228c",
+    run_id="abundance_signal_20261228d",
     gpu=0,
     ram=16,  # 4 GB measured on full-size made-up arrays
     cpu=8,

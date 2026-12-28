@@ -56,6 +56,7 @@ def run(tmp_path_factory):
     data.mkdir()
     x, e, y = _stars(rng, N)
     sid = rng.permutation(N) + 4_000_000_000_000_000_001
+    x[:2400, COLS.index("W1")] = np.nan  # no star of the third survey has it
     np.save(data / "x.npy", x)
     np.save(data / "e.npy", e)
     np.savez(data / "stars.npz", source_id=sid)
@@ -183,13 +184,22 @@ def test_the_other_survey_confirms_only_the_real_signal(run):
     assert "| Claimed bits | Real bits | Stars |" in text
 
 
+def test_claimed_bits_are_the_expected_real_bits():
+    """Drawn labels: also for a star that its data move far and leave uncertain."""
+    rng = np.random.default_rng(0)
+    for value, width in ((0.0, 0.05), (0.02, 0.1), (1.0, 0.2)):
+        y = rng.laplace(value, width, 400_000)
+        real = sig.bits(y - value, width, y, 0.1).mean()
+        assert sig.divergence(value, width, 0.0, 0.1) == pytest.approx(real, abs=0.02)
+    assert sig.divergence(0.3, 0.1, 0.3, 0.1) == pytest.approx(0)
+
+
 def test_colours_carry_no_brightness(run):
     """Magnitudes enter as colours, so a star moved away keeps them."""
     x = np.random.default_rng(1).normal(size=(5, len(COLS))).astype("f4")
     y = x.copy()
     y[:, :4] += 2
     y[:, COLS.index("J")] = 9  # another star's value: never used
-    s = dict(label=np.zeros((5, 3), "f4"))
-    a, b = (sig.features(s, k, COLS, "spectrum") for k in (x, y))
+    a, b = (sig.features(np.zeros((5, 3), "f4"), k, COLS, "spectrum") for k in (x, y))
     changed = np.flatnonzero(np.abs(a - b).max(0) > 1e-5)
     assert changed.tolist() == [3]  # G itself
