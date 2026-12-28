@@ -1,18 +1,21 @@
 #!/usr/bin/env python
 """How much does the XP spectrum say about [Mg/Fe] and [C/Fe] of its own, in bits?
 
-usage: abundance_signal.py --prepared DIR --release DIR --config CFG --out DIR
-       [--surveys apogee_dr17,galah_dr4] [--trees 600] [--workers 8]
+usage: abundance_signal.py --prepared DIR --release DIR --config CFG --freeze DIR
+       --out DIR [--surveys ...] [--learners trees,network] [--trees N] [--steps N]
 
 Abundances follow metallicity and gravity, so a model can predict them well without
-seeing them. Here boosted trees predict an abundance of a survey from
+seeing them. Here a model predicts the abundances of one survey from
 
 * ``guess``: the survey's own Teff, log g and [Fe/H], with G, parallax and the dust map;
-* ``photometry``: the same and all magnitudes;
+* ``photometry``: the same and all colours;
 * ``spectrum``: the same and the XP coefficients.
 
-Each prediction is a Laplace distribution: a value, and a width learned from the errors
-on stars that the value was not fitted to. This gives the information of a star's data:
+Two learners do this on the same stars: boosted trees, one per abundance, and a residual
+network that predicts the abundances together and sees each star at many brightnesses.
+
+Each prediction is a Laplace distribution: a value and a width. This gives the
+information of a star's data:
 
 * **claimed**: log2(width of the guess / width of the prediction), known for any star.
   0 is a guess, 1 halves the uncertainty;
@@ -21,8 +24,8 @@ on stars that the value was not fitted to. This gives the information of a star'
 
 Stars binned by the claimed bits must show the same real bits. Two more checks:
 
-* **Fainter stars.** The same three with every star made to look like a real star of a
-  random fainter magnitude (``training/degrade.py``).
+* **Fainter stars.** The same with every star made to look like a real star of a random
+  fainter magnitude (``training/degrade.py``).
 * **Another survey.** The gain could be a habit of one pipeline. The spectrum's part,
   ``spectrum - guess`` of the models of one survey, is compared on the held-out stars of
   another with what that survey measures beyond its own guess. A real signal gives a
@@ -32,10 +35,11 @@ A group passes if the typical error 1.4826 median|prediction - label| falls by a
 10 % and the real bits are above 0, both with their bootstrap 95 % interval.
 
 ``--prepared`` is the ``data`` folder of a run of ``pretraining_control.py`` (inputs,
-errors, donors, roles: values are learned on FIT, stopping and widths on one half of DEV,
-scores on the other). ``--release`` is a sensus release, whose registry says where a
-survey's own table and its abundance columns are. Stars are joined by the Gaia DR3 id
-that the survey gives.
+errors, donors). Its stars are split here by a hash of the id into folds, with the
+members of a cluster or wide binary (``--freeze``) kept together: one fold scores, the
+next stops the training and sets the widths, the others teach. ``--release`` is a sensus
+release, whose registry says where a survey's own table and its abundance columns are.
+Stars are joined by the Gaia DR3 id that the survey gives.
 
 Writes ``preds/*.npz``, ``metrics.json`` and ``report.md``.
 """
@@ -57,30 +61,40 @@ import torch
 import yaml
 from pretraining_control import CHOOSE, HIDDEN, SCORE, TRAIN, compare, typical_error
 
+from masked_stellar_autoencoder.data.msa_split import FREEZE, MsaSplit, salt64, unit
 from masked_stellar_autoencoder.training.degrade import Columns, FaintDonors
 
 TARGETS = {"mg_fe": "[Mg/Fe]", "c_fe": "[C/Fe]"}
 PARAMETERS = ("teff", "logg", "fe_h")
 CONTEXT = ("G", "PARALLAX", "EBV")
 ARMS = ("guess", "photometry", "spectrum")
-STAR_BAD = 1 << 23  # APOGEE ASPCAPFLAG
+LIGHTS = ("as observed", "made fainter")
+# ``good``: the value that a column must have; ``bad_bits``: bits that it must not have.
+# ``runs``: folds that are scored, each with models of its own.
 SURVEYS = {
     "apogee_dr17": dict(
-        id="GAIAEDR3_SOURCE_ID", snr="SNR", teff="TEFF", logg="LOGG", fe_h="FE_H",
-        zero=("ASPCAPFLAG", "FE_H_FLAG"), min_snr=50.0,
+        id="GAIAEDR3_SOURCE_ID", snr="SNR", min_snr=50.0, teff="TEFF", logg="LOGG",
+        fe_h="FE_H", good={"FE_H_FLAG": 0}, bad_bits={"ASPCAPFLAG": 1 << 23},
+        targets=("mg_fe", "c_fe"), folds=10, runs=1,
     ),
     "galah_dr4": dict(
-        id="gaiadr3_source_id", snr="snr_px_ccd3", teff="teff", logg="logg",
-        fe_h="fe_h", zero=("flag_sp",), min_snr=30.0,
+        id="gaiadr3_source_id", snr="snr_px_ccd3", min_snr=30.0, teff="teff",
+        logg="logg", fe_h="fe_h", good={"flag_sp": 0}, bad_bits={},
+        targets=("mg_fe", "c_fe"), folds=10, runs=1,
+    ),
+    "pigs_aat": dict(
+        id="GaiaDR3", snr="SNRCaT", min_snr=0.0, teff="TeffF", logg="loggF",
+        fe_h="[Fe/H]F", good={"goodF": "true"}, bad_bits={},
+        targets=("c_fe",), folds=5, runs=5,
     ),
 }  # fmt: skip
 GIANT = 3.5  # log g
 TEFF = (0, 4500, 5200, 6000, 1e5)
-FE_H = (-9, -2, -1, -0.5, 9)
+FE_H = (-9, -2.5, -2, -1, -0.5, 9)
 G = (0, 14, 15, 16, 17, 18)
 PASS = 0.10
 BITS = (-9, 0.05, 0.15, 0.3, 0.5, 0.75, 1, 1.5, 9)  # claimed
-MIN_WIDTH = 0.005  # dex
+WIDTHS = (0.005, 1.0)  # dex
 MIN_STARS = 200
 BOOT = 500
 T0 = time.time()
@@ -98,38 +112,46 @@ def read_survey(release: Path, name: str, workers: int) -> dict:
     s = SURVEYS[name]
     a = pd.read_parquet(release / "catalogue_abundances.parquet")
     a = a[(a["catalogue_id"] == name) & a["index"].isna()]
-    a = a[a["variant"].fillna("").isin(["", "calibrated"])]
-    where = {t: a[a["quantity"] == q].iloc[0] for t, q in TARGETS.items()}
-    folder = Path(where["mg_fe"]["faithful_table"])
+    a = a[a["variant"].fillna("").isin(["", "calibrated"])].fillna({"flag": ""})
+    where = {t: a[a["quantity"] == TARGETS[t]].iloc[0] for t in s["targets"]}
+    folder = Path(where[s["targets"][0]]["faithful_table"])
     folder = folder if folder.is_absolute() else release / folder
     files = sorted((folder / "dataset").rglob("Npix=*.parquet"))
     if not files:
         raise FileNotFoundError(f"{name}: no table at {folder}")
-    use = [s["id"], s["snr"], *(s[p] for p in PARAMETERS), *s["zero"]]
-    use += [w[k] for w in where.values() for k in ("column", "err", "flag")]
-    use = list(dict.fromkeys(use))
+    numbers = [s["snr"], *(s[p] for p in PARAMETERS)]
+    numbers += [w[k] for w in where.values() for k in ("column", "err", "flag") if w[k]]
+    tests = {**s["good"], **s["bad_bits"]}
+    use = list(dict.fromkeys([s["id"], *numbers, *tests]))
 
     def part(f):
         t = pq.read_table(f, columns=use, partitioning=None)
         # before numpy: one blank would turn the ids into floats, which round them
         t = t.filter(pc.is_valid(t[s["id"]]))
-        return {c: t[c].cast(pa.int64() if c == s["id"] else pa.float64())
-                .to_numpy() for c in use}  # fmt: skip
+        out = {c: t[c].cast(pa.float64()).to_numpy() for c in dict.fromkeys(numbers)}
+        ok = np.ones(len(t), bool)
+        for c, v in s["good"].items():
+            q = t[c]
+            if isinstance(v, str):  # "true", "True" or a boolean
+                q = pc.utf8_lower(pc.utf8_trim_whitespace(q.cast(pa.string())))
+            ok &= pc.equal(q, v).fill_null(False).to_numpy()
+        for c, v in s["bad_bits"].items():
+            ok &= (t[c].cast(pa.int64()).fill_null(v).to_numpy() & v) == 0
+        return out | {"ok": ok, "id": t[s["id"]].cast(pa.int64()).to_numpy()}
 
     with ThreadPoolExecutor(workers) as pool:
         parts = list(pool.map(part, files))
-    d = {c: np.concatenate([p[c] for p in parts]) for c in use}
-    ok = (d[s["id"]] > 0) & (d[s["snr"]] >= s["min_snr"])
-    for c in s["zero"]:
-        bad = d[c].astype(np.int64) & STAR_BAD if c == "ASPCAPFLAG" else d[c]
-        ok &= bad == 0
-    out = {"source_id": d[s["id"]], "snr": d[s["snr"]]}
+    d = {c: np.concatenate([p[c] for p in parts]) for c in parts[0]}
+    ok = d["ok"] & (d["id"] > 0) & (d[s["snr"]] >= s["min_snr"])
+    out = {"source_id": d["id"], "snr": d[s["snr"]]}
     for p, lo, hi in (("teff", 2500, 9000), ("logg", -1, 6), ("fe_h", -5, 1)):
         out[p] = d[s[p]]
         ok &= (out[p] > lo) & (out[p] < hi)
     for t, w in where.items():
         v, e = d[w["column"]], d[w["err"]]
-        good = (d[w["flag"]] == 0) & (np.abs(v) < 5) & (e > 0) & (e < 1)
+        good = (np.abs(v) < 5) & (e > 0) & (e < 1)
+        if w["flag"]:
+            good &= d[w["flag"]] == 0
         out[t], out["e_" + t] = np.where(good, v, np.nan), np.where(good, e, np.nan)
     order = np.flatnonzero(ok)
     order = order[np.argsort(-out["snr"][order], kind="stable")]
@@ -146,6 +168,12 @@ def join(stars: dict, source_id) -> dict:
     return {k: v[found] for k, v in stars.items()} | {"row": row[found]}
 
 
+def fold_of(source_id, split: MsaSplit, folds: int) -> np.ndarray:
+    group = split.group_id(source_id)
+    key = np.where(group >= 0, group, source_id)
+    return (unit(key, salt64(b"abundance-signal")) * folds).astype(int)
+
+
 def degraded(x, e, donors: FaintDonors, seed: int, batch=65_536):
     """A fainter copy of every star."""
     gen = torch.Generator().manual_seed(seed)
@@ -156,46 +184,194 @@ def degraded(x, e, donors: FaintDonors, seed: int, batch=65_536):
     ])  # fmt: skip
 
 
-def features(stars: dict, x, cols, arm: str) -> np.ndarray:
-    xp = Columns(cols).all_xp
-    own = [cols.index(c) for c in CONTEXT if c in cols]
-    skip = {*own, *xp, *(cols.index(c) for c in HIDDEN if c in cols)}
-    use = own
+def features(stars: dict, x, cols, arm: str):
+    """Labels, context, colours and coefficients of an arm; ``x`` array or tensor."""
+    c = Columns(cols)
+    skip = {*(cols.index(k) for k in (*HIDDEN, *CONTEXT) if k in cols)}
+    use = [cols.index(k) for k in CONTEXT if k in cols]
+    mags = [i for i in c.mags if i not in skip]
+    lib = torch if isinstance(x, torch.Tensor) else np
+    out = [stars["label"], x[:, use]]
     if arm != "guess":
-        use = use + [i for i in range(len(cols)) if i not in skip]
+        out.append(x[:, mags] - x[:, [c.G]])
     if arm == "spectrum":
-        use = use + xp
-    label = np.column_stack([stars[p] for p in PARAMETERS])
-    return np.column_stack([label, x[:, use]]).astype(np.float32)
+        out.append(x[:, c.all_xp])
+    return lib.concatenate(out, 1)
 
 
-def fit(X, y, role, trees: int, seed=0):
-    from sklearn.ensemble import HistGradientBoostingRegressor
-
-    ok = np.isfinite(y)
-    train, stop = ok & (role == TRAIN), ok & (role == CHOOSE)
-    model = HistGradientBoostingRegressor(
-        max_iter=trees, learning_rate=0.08, max_leaf_nodes=31, min_samples_leaf=50,
-        l2_regularization=1.0, early_stopping=True, n_iter_no_change=20,
-        random_state=seed,
-    )  # fmt: skip
-    return model.fit(X[train], y[train], X_val=X[stop], y_val=y[stop])
+# ---------------------------------------------------------------- learners
+# learn_*(stars, role, x of each light, e, donors, cols, targets, args) returns
+# predict(stars, x, light) -> {arm: {target: (value, width)}} and a note for the log.
 
 
-def fit_width(X, miss, role, trees: int, seed=0):
-    """Mean |error| of a star's prediction, from the held-out CHOOSE stars.
+def learn_trees(s, role, x, e, donors, cols, targets, a):
+    from sklearn.ensemble import HistGradientBoostingRegressor as Trees
 
-    The gamma loss on |error| is the likelihood of a Laplace distribution's width.
-    """
-    from sklearn.ensemble import HistGradientBoostingRegressor
+    common = dict(l2_regularization=1.0, early_stopping=True, random_state=0)
+    fits = {}
+    for light in LIGHTS:
+        for arm in ARMS:
+            X = features(s, x[light], cols, arm)
+            for t in targets:
+                y, ok = s[t], np.isfinite(s[t])
+                train, stop = ok & (role == TRAIN), ok & (role == CHOOSE)
+                value = Trees(max_iter=a.trees, learning_rate=0.08, max_leaf_nodes=31,
+                              min_samples_leaf=50, n_iter_no_change=20, **common)  # fmt: skip
+                value.fit(X[train], y[train], X_val=X[stop], y_val=y[stop])
+                # The gamma loss on |error| is the likelihood of a Laplace width.
+                miss = np.abs(value.predict(X[stop]) - y[stop])
+                width = Trees(loss="gamma", max_iter=min(a.trees, 200),
+                              learning_rate=0.05, max_leaf_nodes=8, min_samples_leaf=100,
+                              validation_fraction=0.2, n_iter_no_change=10, **common)  # fmt: skip
+                width.fit(X[stop], np.maximum(miss, 1e-4))
+                fits[light, arm, t] = value, width
 
-    use = np.isfinite(miss) & (role == CHOOSE)
-    model = HistGradientBoostingRegressor(
-        loss="gamma", max_iter=min(trees, 200), learning_rate=0.05, max_leaf_nodes=8,
-        min_samples_leaf=100, l2_regularization=1.0, early_stopping=True,
-        validation_fraction=0.2, n_iter_no_change=10, random_state=seed,
-    )  # fmt: skip
-    return model.fit(X[use], np.maximum(np.abs(miss[use]), 1e-4))
+    def predict(stars, x, light):
+        out = {}
+        for arm in ARMS:
+            X = features(stars, x, cols, arm)
+            out[arm] = {
+                t: (fits[light, arm, t][0].predict(X),
+                    np.clip(fits[light, arm, t][1].predict(X), *WIDTHS))
+                for t in targets
+            }  # fmt: skip
+        return out
+
+    note = {f"{light}, {arm}, {t}": int(f[0].n_iter_)
+            for (light, arm, t), f in fits.items()}  # fmt: skip
+    return predict, note
+
+
+class Network(torch.nn.Module):
+    """A residual network from an arm's features to a value and a width per target."""
+
+    def __init__(self, center, scale, n_out, width=256, blocks=3, drop=0.1):
+        super().__init__()
+        nn = torch.nn
+        self.register_buffer("center", center)
+        self.register_buffer("scale", scale)
+        self.first = nn.Linear(2 * len(center), width)
+        self.blocks = nn.ModuleList(
+            nn.Sequential(nn.LayerNorm(width), nn.Linear(width, width), nn.GELU(),
+                          nn.Dropout(drop), nn.Linear(width, width))
+            for _ in range(blocks)
+        )  # fmt: skip
+        self.last = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 2 * n_out))
+        # log width -> a + b log width, set on the CHOOSE stars
+        self.register_buffer("a", torch.zeros(n_out))
+        self.register_buffer("b", torch.ones(n_out))
+
+    def forward(self, x):
+        z = ((x - self.center) / self.scale).clamp(-10, 10)
+        z = torch.cat([torch.nan_to_num(z), torch.isnan(z).float()], 1)
+        z = self.first(z)
+        for block in self.blocks:
+            z = z + block(z)
+        value, log_w = self.last(z).chunk(2, 1)
+        lo, hi = np.log(WIDTHS)
+        log_w = np.log(0.05) + log_w
+        return 0.1 * value, (self.a + self.b * log_w).clamp(lo, hi)
+
+
+def laplace_loss(value, log_w, y):
+    ok = torch.isfinite(y)
+    loss = log_w + (value - torch.nan_to_num(y)).abs() * torch.exp(-log_w)
+    return (loss * ok).sum(0) / ok.sum(0).clamp_min(1)
+
+
+def set_widths(net, value, log_w, y):
+    """The line in log width that is most likely for the stars given."""
+    a = torch.zeros(y.shape[1], requires_grad=True)
+    b = torch.ones(y.shape[1], requires_grad=True)
+    opt = torch.optim.LBFGS([a, b], max_iter=100, line_search_fn="strong_wolfe")
+
+    def closure():
+        opt.zero_grad()
+        loss = laplace_loss(value, a + b * log_w, y).sum()
+        loss.backward()
+        return loss
+
+    opt.step(closure)
+    net.a.copy_(a.detach())
+    net.b.copy_(b.detach())
+
+
+def learn_network(s, role, x, e, donors, cols, targets, a):
+    y = torch.from_numpy(np.column_stack([s[t] for t in targets])).float()
+    label = torch.from_numpy(s["label"])
+    seen, err = torch.from_numpy(x[LIGHTS[0]]), torch.from_numpy(e)
+    any_y = torch.isfinite(y).any(1).numpy()
+    train = torch.from_numpy(np.flatnonzero(any_y & (role == TRAIN)))
+    stop = torch.from_numpy(np.flatnonzero(any_y & (role == CHOOSE)))
+    batch = min(2048, max(len(train) // 8, 1))
+    steps = int(np.clip(60 * len(train) // batch, min(1500, a.steps), a.steps))
+    nets, note = {}, {}
+    for arm in ARMS:
+        torch.manual_seed(0)
+        gen = torch.Generator().manual_seed(0)
+
+        def arm_input(rows, x):
+            return features({"label": label[rows]}, x, cols, arm)  # noqa: B023
+
+        held = torch.cat(
+            [arm_input(stop, torch.from_numpy(x[k])[stop]) for k in LIGHTS]
+        )
+        y_held = y[stop].repeat(len(LIGHTS), 1)
+        some = train[torch.randperm(len(train), generator=gen)[:50_000]]
+        X = arm_input(some, seen[some]).numpy()
+        q = np.nan_to_num(np.nanpercentile(X, (16, 50, 84), axis=0))
+        scale = np.where(q[2] > q[0], (q[2] - q[0]) / 2, 1.0)
+        net = Network(torch.from_numpy(q[1]).float(), torch.from_numpy(scale).float(),
+                      len(targets))  # fmt: skip
+        opt = torch.optim.AdamW(net.parameters(), lr=1.0, weight_decay=0.02)
+        rate = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, steps, pct_start=0.1)
+        best, best_at, state = np.inf, 0, None
+        for step in range(1, steps + 1):
+            rows = train[torch.randint(len(train), (batch,), generator=gen)]
+            xb, half = seen[rows], batch // 2
+            faint, _ = donors.degrade(xb[:half], err[rows[:half]], gen)
+            out = net(arm_input(rows, torch.cat([faint, xb[half:]])))
+            loss = laplace_loss(*out, y[rows]).sum()
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            opt.step()
+            rate.step()
+            if step % max(steps // 25, 1) == 0 or step == steps:
+                net.eval()
+                with torch.no_grad():
+                    now = float(laplace_loss(*net(held), y_held).sum())
+                net.train()
+                if now < best:
+                    best, best_at = now, step
+                    state = {k: v.clone() for k, v in net.state_dict().items()}
+        net.load_state_dict(state)
+        net.eval()
+        with torch.no_grad():
+            out = net(held)
+        set_widths(net, *out, y_held)
+        nets[arm], note[arm] = net, f"best at {best_at} of {steps}"
+
+    def predict(stars, x, light):
+        out = {}
+        for arm, net in nets.items():
+            X = torch.from_numpy(features(stars, x, cols, arm))
+            with torch.no_grad():
+                parts = [net(q) for q in X.split(65_536)]
+            value, width = (
+                torch.cat(k).double().numpy() for k in zip(*parts, strict=True)
+            )
+            out[arm] = {t: (value[:, i], np.exp(width[:, i]))
+                        for i, t in enumerate(targets)}  # fmt: skip
+        return out
+
+    return predict, note
+
+
+LEARNERS = {"trees": learn_trees, "network": learn_network}
+
+
+# ---------------------------------------------------------------- scores
 
 
 def bits(miss, width, miss_0, width_0):
@@ -302,8 +478,8 @@ def markdown(r: dict) -> str:
             " dust. Gain: how much smaller the error is than the guess's. Bits: real"
             " information over the guess. 95 % intervals in brackets."]  # fmt: skip
     for key, s in r["scores"].items():
-        survey, target, light = key.split("|")
-        out += ["", f"## {TARGETS[target]}, {survey}, stars {light}", ""]
+        learner, survey, target, light = key.split("|")
+        out += ["", f"## {TARGETS[target]}, {survey}, stars {light}, {learner}", ""]
         out += ["| Group | Stars | Label error | Guess | + photometry | + spectrum |"
                 " Gain, photometry | Gain, spectrum | Bits, spectrum | Passes |",
                 "|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
@@ -320,13 +496,15 @@ def markdown(r: dict) -> str:
         out += [f"| {c['claimed']:.2f} | {interval(c['real'])} | {c['stars']} |"
                 for c in s["claimed"]]  # fmt: skip
     out += ["", "## Does the other survey confirm it?", ""]
-    out += ["| Quantity | Learned on | Checked on | Stars | Kind | Rank correlation |"
-            " Slope (95 % interval) |", "|---|---|---|---|---|---|---|"]  # fmt: skip
+    out += ["| Quantity | Learner | Learned on | Checked on | Stars | Kind |"
+            " Rank correlation | Slope (95 % interval) |",
+            "|---|---|---|---|---|---|---|---|"]  # fmt: skip
     for c in r["carry_over"]:
         end = ("too few | |" if "slope" not in c else
                f"{c['rank']:+.2f} | {c['slope']:.2f} ({c['slope_lo']:.2f} to"
                f" {c['slope_hi']:.2f}) |")  # fmt: skip
-        out.append(f"| {TARGETS[c['target']]} | {c['learned']} | {c['checked']} |"
+        out.append(f"| {TARGETS[c['target']]} | {c['learner']} | {c['learned']} |"
+                   f" {c['checked']} |"
                    f" {c['stars']} | {c['kind']} | {end}")  # fmt: skip
     return "\n".join(out) + "\n"
 
@@ -335,85 +513,117 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     for name in ("prepared", "release", "config", "out"):
         p.add_argument(f"--{name}", type=Path, required=True)
+    p.add_argument("--freeze", type=Path, default=FREEZE)
     p.add_argument("--surveys", default=",".join(SURVEYS))
-    p.add_argument("--trees", type=int, default=600)
+    p.add_argument("--learners", default=",".join(LEARNERS))
+    p.add_argument("--trees", type=int, default=3000)
+    p.add_argument("--steps", type=int, default=10_000)
     p.add_argument("--workers", type=int, default=8)
     a = p.parse_args(argv)
     (a.out / "preds").mkdir(parents=True, exist_ok=True)
     cols = yaml.safe_load(a.config.read_text())["data"]["feature_cols"]
     columns = Columns(cols)
-    x_all = np.load(a.prepared / "x.npy", mmap_mode="r")
-    e_all = np.load(a.prepared / "e.npy", mmap_mode="r")
-    with np.load(a.prepared / "stars.npz") as z:
-        source_id, role_all = z["source_id"], z["role"]
-    with np.load(a.prepared / "donors.npz") as z:
-        donors = FaintDonors(z["x"], z["e"], {b: z[b] for b in columns.xp}, columns)
-
-    surveys, models = {}, {}
-    result = dict(rule=PASS, stars={}, trees={}, scores={}, carry_over=[])
     names = a.surveys.split(",")
     tables = {k: read_survey(a.release, k, a.workers) for k in names}
     log("read", {k: len(t["source_id"]) for k, t in tables.items()})
+    x_all = np.load(a.prepared / "x.npy", mmap_mode="r")
+    e_all = np.load(a.prepared / "e.npy", mmap_mode="r")
+    with np.load(a.prepared / "stars.npz") as z:
+        source_id = z["source_id"]
+    with np.load(a.prepared / "donors.npz") as z:
+        k = z["x"][:, columns.G] < G[-1]
+        donors = FaintDonors(
+            z["x"][k], z["e"][k], {b: z[b][k] for b in columns.xp}, columns
+        )
+    split = MsaSplit.from_freeze(a.freeze)
+
+    surveys, models = {}, {}
+    result = dict(rule=PASS, stars={}, fits={}, scores={}, carry_over=[])
+
+    def report():
+        (a.out / "metrics.json").write_text(json.dumps(result, indent=1))
+        (a.out / "report.md").write_text(markdown(result))
+
     for name in names:
         s = join(tables[name], source_id)
         order = np.argsort(s["row"])  # the arrays are read in file order
         s = {k: v[order] for k, v in s.items()}
-        s["role"] = role_all[s["row"]]
-        s["x"] = np.array(x_all[s["row"]])
-        surveys[name] = s
+        s["label"] = np.column_stack([s[p] for p in PARAMETERS]).astype(np.float32)
+        e = np.array(e_all[s["row"]])
+        x = {LIGHTS[0]: np.array(x_all[s["row"]])}
+        x[LIGHTS[1]] = degraded(x[LIGHTS[0]], e, donors, seed=1)
+        n_folds, targets = SURVEYS[name]["folds"], SURVEYS[name]["targets"]
+        fold = fold_of(s["source_id"], split, n_folds)
+        surveys[name] = s | {"x": x[LIGHTS[0]], "fold": fold}
+        scored = fold < SURVEYS[name]["runs"]
         result["stars"][name] = {
-            t: [int((np.isfinite(s[t]) & (s["role"] == r)).sum())
-                for r in (TRAIN, CHOOSE, SCORE)] for t in TARGETS
+            t: dict(all=int(np.isfinite(s[t]).sum()),
+                    scored=int((np.isfinite(s[t]) & scored).sum())) for t in targets
         }  # fmt: skip
-        log(name, len(s["row"]), "stars; learn, stop, score:", result["stars"][name])
-        faint = degraded(s["x"], np.array(e_all[s["row"]]), donors, seed=1)
-        for light, x in (("as observed", s["x"]), ("made fainter", faint)):
-            X = {arm: features(s, x, cols, arm) for arm in ARMS}
-            for t in TARGETS:
-                path = a.out / f"preds/{name}_{t}_{light.replace(' ', '_')}.npz"
-                fits = {arm: fit(X[arm], s[t], s["role"], a.trees) for arm in ARMS}
-                pred = {arm: fits[arm].predict(X[arm]) for arm in ARMS}
-                width = {
-                    arm: np.maximum(
-                        fit_width(X[arm], pred[arm] - s[t], s["role"], a.trees)
-                        .predict(X[arm]), MIN_WIDTH)
-                    for arm in ARMS
-                }  # fmt: skip
-                key = f"{name}|{t}|{light}"
-                result["trees"][key] = {k: int(m.n_iter_) for k, m in fits.items()}
-                result["scores"][key] = score(
-                    s, t, pred, width, s["role"] == SCORE,
-                    x[:, columns.G] if light == "made fainter" else None,
-                )  # fmt: skip
-                np.savez(path, source_id=s["source_id"], role=s["role"], y=s[t],
-                         e_y=s["e_" + t], g=x[:, columns.G], **pred,
-                         **{f"width_{k}": v for k, v in width.items()},
-                         **{q: s[q] for q in PARAMETERS})  # fmt: skip
-                if light == "as observed":
-                    models[name, t] = fits, pred
-                log(key, result["trees"][key])
+        log(name, len(fold), "stars", result["stars"][name])
+        for learner in a.learners.split(","):
+            pred = {(light, arm, t): np.full((2, len(fold)), np.nan)
+                    for light in LIGHTS for arm in ARMS for t in targets}  # fmt: skip
+            for run in range(SURVEYS[name]["runs"]):
+                role = np.full(len(fold), TRAIN)
+                role[fold == run], role[fold == (run + 1) % n_folds] = SCORE, CHOOSE
+                predict, note = LEARNERS[learner](
+                    s, role, x, e, donors, cols, targets, a
+                )
+                log(name, learner, "run", run, note)
+                result["fits"][f"{learner}|{name}|{run}"] = note
+                mine = role == SCORE
+                for light in LIGHTS:
+                    some = {"label": s["label"][mine]}
+                    for arm, q in predict(some, x[light][mine], light).items():
+                        for t in targets:
+                            pred[light, arm, t][:, mine] = q[t]
+                if run == 0:
+                    models[learner, name] = predict
+            for t in targets:
+                for light in LIGHTS:
+                    value, width = (
+                        {arm: pred[light, arm, t][i] for arm in ARMS} for i in (0, 1)
+                    )
+                    g = x[light][:, columns.G]
+                    result["scores"][f"{learner}|{name}|{t}|{light}"] = score(
+                        s, t, value, width, scored, None if light == LIGHTS[0] else g
+                    )
+                    np.savez(
+                        a.out / f"preds/{learner}_{name}_{t}_{light.replace(' ', '_')}.npz",
+                        g=g[scored], y=s[t][scored], e_y=s["e_" + t][scored],
+                        **{k: s[k][scored] for k in ("source_id", *PARAMETERS)},
+                        **{k: v[scored] for k, v in value.items()},
+                        **{f"width_{k}": v[scored] for k, v in width.items()},
+                    )  # fmt: skip
+            report()
 
-    for learned in surveys:
-        seen = surveys[learned]["source_id"][surveys[learned]["role"] == TRAIN]
+    for (learner, learned), predict in models.items():
+        n_folds, own = SURVEYS[learned]["folds"], SURVEYS[learned]["targets"]
         for checked, s in surveys.items():
-            if checked == learned:
+            shared = [t for t in own if t in SURVEYS[checked]["targets"]]
+            if checked == learned or not shared:
                 continue
-            for t in TARGETS:
-                fits = models[learned, t][0]
-                p = {k: fits[k].predict(features(s, s["x"], cols, k))
-                     for k in ("guess", "spectrum")}  # fmt: skip
-                excess = p["spectrum"] - p["guess"]
-                measured = s[t] - models[checked, t][1]["guess"]
-                use = (s["role"] == SCORE) & np.isfinite(measured)
-                use &= ~np.isin(s["source_id"], seen)
-                for kind, k in (("giants", s["logg"] < GIANT),
+            # held out by both: the fold that the first run of ``learned`` scores
+            use = fold_of(s["source_id"], split, n_folds) == 0
+            use &= s["fold"] < SURVEYS[checked]["runs"]
+            there = predict(s, s["x"], LIGHTS[0])
+            for t in shared:
+                f = a.out / f"preds/{learner}_{checked}_{t}_as_observed.npz"
+                own_guess = np.full(len(use), np.nan)
+                with np.load(f) as z:
+                    own_guess[s["fold"] < SURVEYS[checked]["runs"]] = z["guess"]
+                excess = there["spectrum"][t][0] - there["guess"][t][0]
+                measured = s[t] - own_guess
+                k = use & np.isfinite(measured)
+                for kind, m in (("giants", s["logg"] < GIANT),
                                 ("dwarfs", s["logg"] >= GIANT)):  # fmt: skip
                     result["carry_over"].append(
-                        dict(target=t, learned=learned, checked=checked, kind=kind)
-                        | carry_over(excess[use & k], measured[use & k])
-                    )
-    (a.out / "metrics.json").write_text(json.dumps(result, indent=1))
-    (a.out / "report.md").write_text(markdown(result))
+                        dict(target=t, learner=learner, learned=learned,
+                             checked=checked, kind=kind)
+                        | carry_over(excess[k & m], measured[k & m])
+                    )  # fmt: skip
+    report()
     log("done")
 
 
