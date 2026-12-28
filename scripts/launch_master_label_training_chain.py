@@ -1839,12 +1839,12 @@ STEPS["label-coverage"] = dict(
 # [Fe/H] (scripts/abundance_signal.py)? CPU only; reads the prepared arrays of the
 # pretraining control and the surveys' own tables, and writes small files.
 STEPS["abundance-signal"] = dict(
-    run_id="abundance_signal_20261228",
+    run_id="abundance_signal_20261228b",
     gpu=0,
-    ram=64,
-    cpu=16,
+    ram=16,  # 4 GB measured on full-size made-up arrays
+    cpu=4,
     command=(
-        "python -u scripts/abundance_signal.py --workers 8"
+        "env OMP_NUM_THREADS=4 python -u scripts/abundance_signal.py --workers 4"
         f" --config {MS_V10[1]}"
         f" --prepared {ROOT}pretraining_control_20261224/data"
         " --release /arc/projects/hats/sensus/20261227"
