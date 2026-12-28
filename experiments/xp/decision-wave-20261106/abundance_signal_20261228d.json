@@ -1,0 +1,24 @@
+{
+  "run_id": "abundance_signal_20261228d",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/abundance_signal_20261228d",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/abundance_signal_20261228d",
+  "source_commit": "a6813eef8b12ba6daf5e36c56a14f66e4c70e245",
+  "branch": "wip/project-thread-i4xgrw",
+  "command": "env OMP_NUM_THREADS=8 python -u scripts/abundance_signal.py --workers 8 --config configs/finetune-multisurvey-20261121-v10.yaml --prepared /arc/projects/astroai/msa/runs/pretraining_control_20261224/data --release /arc/projects/hats/sensus/20261227 --out \"$experiment_output\"",
+  "utc": "2026-12-28T12:06:34.741997+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "xc1k92p6"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 8,
+    "ram": 16
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {
+    "configs/finetune-multisurvey-20261121-v10.yaml": "7e57eebf11267bebfd9d9777b7f746352f6e1cb0c7806d5311110678ccadc70c"
+  },
+  "payload_sha256": "0fc687bf8aa99e8c26c86a528c71436d686794e9c0da275813309b278ef9af84"
+}
