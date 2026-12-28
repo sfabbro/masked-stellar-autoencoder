@@ -3,7 +3,7 @@
 
 usage: train_labels_v11.py --labels CFG --config CFG --prepared DIR --out DIR
        [--freeze DIR] [--arms learned,frozen,none] [--device cuda] [--workers N]
-       [--stages records,maps,train,score]
+       [--stages records,maps,train,score] [--give DIR]
 
 The network gives each star one joint distribution of Teff, log g, [Fe/H], [alpha/Fe] and
 [C/Fe] on a common scale. Every published value of the star is compared with it through
@@ -27,7 +27,9 @@ errors, faint donors and the stars' roles. Training stars are in FIT; one half o
 half (SCORE) is scored. CAL and TEST are not read. The network starts from random weights.
 
 Every output is skipped when it exists: ``records.npz``, ``maps/*.pt``, ``train/*.pt``,
-``preds/*.npz``; ``metrics.json`` and ``report.md`` are written each time.
+``preds/*.npz``; ``maps.json``, ``metrics.json`` and ``report.md`` are written each time.
+A run without a GPU can do the records and maps for a later one: ``--give`` hands them to
+the folder of that run, unless it has begun.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ import dataclasses
 import json
 import math
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -173,6 +176,53 @@ def first_maps(a, d, out: Path, mapped: bool):
     people = L.Population(state["people"]["mean"])
     people.weight, people.cov = state["people"]["weight"], state["people"]["cov"]
     return maps, people
+
+
+@torch.no_grad()
+def describe_maps(a, d, out: Path, role):
+    """``maps.json``: the check on held-out stars, and per catalogue its offset from the
+    common scale at a few places, its noise beyond the published errors, its share of
+    failed fits and its number of shared stars."""
+    held = check_maps(a, d, out, role)
+    maps, _ = first_maps(a, d, out, True)
+    n = len(d["names"])
+    use = np.isin(d["star"], d["shared"])
+    seen = np.isfinite(d["y"])
+    noise = maps.noise().diagonal(dim1=1, dim2=2).sqrt().cpu().numpy() * L.UNIT
+    rows = []
+    for c in np.argsort(-d["n_records"]):
+        on = d["cat"] == c
+        rows.append(dict(
+            catalogue=str(d["names"][c]), group=int(d["group"][c]),
+            records=int(d["n_records"][c]), shared=int((on & use).sum()),
+            values=np.sum(seen[on & use], 0).tolist(), reference=d["reference"][c].tolist(),
+            noise=noise[c].tolist(), failed=float(torch.sigmoid(maps.failed[c])),
+            offset={k: offset(maps, c, x) for k, x in PLACES.items()},
+        ))  # fmt: skip
+    assert len(rows) == n
+    (out / "maps.json").write_text(json.dumps(dict(held_out=held, catalogues=rows), indent=1))  # fmt: skip
+    return held
+
+
+def offset(maps, c: int, place) -> list[float]:
+    """Published minus common scale (K, dex) for a star at ``place``."""
+    x = maps.lo.new_tensor(L.to_scaled(np.array(place)).tolist())
+    y = L.publish(x, maps.beta()[c], maps.lo[c], maps.hi[c])[0]
+    return ((y - x) * x.new_tensor(L.UNIT)).tolist()
+
+
+def give(out: Path, to: Path):
+    """Copy the records and maps to a run that has not begun, all at once."""
+    if to.exists():
+        log(f"{to} exists, so its run has begun; nothing copied")
+        return
+    part = to.with_name(to.name + ".part")
+    shutil.rmtree(part, ignore_errors=True)
+    part.mkdir(parents=True)
+    shutil.copy(out / "records.npz", part)
+    shutil.copytree(out / "maps", part / "maps")
+    os.rename(part, to)  # fails if the run has begun meanwhile
+    log("records and maps are in", to)
 
 
 @torch.no_grad()
@@ -575,11 +625,9 @@ def moved_table(a, d, out, maps, arm):
             if d["n_records"][c] < 1000:
                 break
             for name, x in PLACES.items():
-                x = torch.tensor(L.to_scaled(np.array(x)), dtype=torch.float32)
-                now, was = (((L.publish(x, m.beta()[c], m.lo[c], m.hi[c])[0] - x)
-                             * x.new_tensor(L.UNIT)).tolist() for m in (maps, before))  # fmt: skip
                 rows.append(dict(arm=arm, catalogue=str(d["names"][c]), place=name,
-                                 n=int(d["n_records"][c]), offset=now, first=was))  # fmt: skip
+                                 n=int(d["n_records"][c]), offset=offset(maps, c, x),
+                                 first=offset(before, c, x)))  # fmt: skip
     return rows
 
 
@@ -740,6 +788,7 @@ def main():
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--give", type=Path, help="folder of a run that waits for the maps")
     a = p.parse_args()
     a.arms, a.stages = a.arms.split(","), a.stages.split(",")
     if bad := set(a.arms) - set(ARMS):
@@ -754,8 +803,10 @@ def main():
     with np.load(a.prepared / "stars.npz") as z:
         role, y = z["role"], z["y"]
     if "maps" in a.stages:
-        for r in check_maps(a, d, a.out, role):
+        for r in describe_maps(a, d, a.out, role):
             log("held-out references:", r)
+        if a.give:
+            give(a.out, a.give)
     cols = yaml.safe_load(a.config.read_text())["data"]["feature_cols"]
     if "train" in a.stages:
         sky, records = Sky(a, cols), records_of(d, a.device)

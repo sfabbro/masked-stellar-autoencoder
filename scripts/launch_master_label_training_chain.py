@@ -1873,6 +1873,19 @@ STEPS["labels-v11"] = dict(
     ),
     files=[MS_V10[1]],
 )
+# Its records and first maps, made without a GPU while it waits for one.
+STEPS["labels-v11-start"] = dict(
+    run_id="labels_v11_start_20261228",
+    gpu=0,
+    ram=40,
+    cpu=8,
+    command=(
+        "env OMP_NUM_THREADS=8 "
+        + STEPS["labels-v11"]["command"].replace("--device cuda", "--device cpu")
+        + f" --stages records,maps --give {ROOT}labels_v11_20261228"
+    ),
+    files=[MS_V10[1]],
+)
 
 
 def pushed_head() -> tuple[str, str]:

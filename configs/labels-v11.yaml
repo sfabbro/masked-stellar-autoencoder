@@ -160,7 +160,7 @@ fewest: 30  # stars of a catalogue
 enough: 10000  # shared stars per catalogue for the first maps
 learn_from: 20000  # training stars of a catalogue whose map the network may move
 
-shared: {steps: 1500, batch: 4000, components: 8, rounds: 6}
+shared: {steps: 600, batch: 4000, components: 8, rounds: 6}
 model: {}  # v11/config.py: ModelConfig
 train:
   epochs: 8
