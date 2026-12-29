@@ -1897,6 +1897,7 @@ STEPS["labels-v11-maps"] = {
 STEPS["labels-v11-train"] = {
     **STEPS["labels-v11"],
     "run_id": STEPS["labels-v11-maps"]["run_id"],
+    "cpu": 2,  # all arrays are on the GPU
 }
 
 
