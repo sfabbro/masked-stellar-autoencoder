@@ -17,6 +17,8 @@ other surveys' columns do not change.
   once per star. DR4 has 51 BP coefficients: ``bp_52`` to ``bp_55`` are NaN.
 * The trees are HATS catalogues. Each partition of the spectra is read once, and what it
   gives is kept in ``parts/``, so that a job that was stopped goes on from there.
+* ``donors.npz``: faint training stars for ``training/degrade.py``, chosen anew. The table
+  of spectra has no correlations, so theirs come from ``data/xp_noise.py``.
 """
 
 from __future__ import annotations
@@ -32,18 +34,28 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 import yaml
-from pretraining_control import log, save
+from pretraining_control import TRAIN, log, save
 from score_all_the_stars import NBHD, dr4_ids
 from train_labels_v11 import band_of
 
 from masked_stellar_autoencoder.data.gaia_dr4 import overlapping
-from masked_stellar_autoencoder.training.degrade import UNCHANGED
+from masked_stellar_autoencoder.data.xp_noise import error_correlations
+from masked_stellar_autoencoder.training.degrade import (
+    UNCHANGED,
+    Columns,
+    FaintDonors,
+    cholesky,
+)
 from masked_stellar_autoencoder.v11.data import (
+    _listed_files,
     assemble,
     hats_partitions,
-    partition_files,
 )
-from masked_stellar_autoencoder.v11.schema import ContractReader, load_registry
+from masked_stellar_autoencoder.v11.schema import (
+    XP_WIDTH,
+    ContractReader,
+    load_registry,
+)
 
 ID_SHIFT = 35  # a Gaia source_id starts with its HEALPix pixel of order 12
 CONTRACT = "gaia_dr4"
@@ -94,16 +106,39 @@ def one_partition(job):
     near = [
         f
         for part in overlapping(hats_partitions(gaia), order, npix)
-        for f in partition_files(gaia, *part)
+        for f in _listed_files(gaia, *part)
     ]
     stars = read_rows(near, columns, ids)
     lists = {c for c in columns if "coefficient" in c and "correlation" not in c}
-    spectra = read_rows(partition_files(xp, order, npix), lists, ids)
+    spectra = read_rows(_listed_files(xp, order, npix), lists, ids)
     table = join(stars, spectra)
     sid = table["source_id"].to_numpy()
     g = table["phot_g_mean_mag"].to_numpy() if len(sid) else np.zeros(0)
     rows = assemble(reader.read(table), g, sid, np.zeros(len(sid)), registry, None)
     save(out, source_id=sid, values=rows.values, errors=rows.errors)
+
+
+def faint_donors(x, e, role, names, n, chunk=512) -> dict:
+    """Inputs, errors and Cholesky factors of about ``n`` training stars."""
+    columns = Columns(names)
+    used = {b: columns.xp[b][:w] for b, w in zip(("bp", "rp"), XP_WIDTH["dr4"], strict=True)}  # fmt: skip
+    both = [*used["bp"], *used["rp"]]
+    fit = np.flatnonzero(role == TRAIN)
+    fit = fit[np.isfinite(x[fit][:, both]).all(1) & (e[fit][:, both] > 0).all(1)]
+    colour = x[fit, columns.BP] - x[fit, columns.RP]
+    bank = np.sort(fit[FaintDonors.choose_rows(x[fit, columns.G], colour, n)])
+    out = dict(x=x[bank], e=e[bank])
+    for band, idx in used.items():
+        w = len(idx)
+        out[band] = np.zeros((len(bank), *(2 * [len(columns.xp[band])])), np.float32)
+        for lo in range(0, len(bank), chunk):
+            rows = bank[lo : lo + chunk]
+            sd = e[rows][:, idx].astype(np.float64)
+            r = error_correlations(x[rows][:, idx], sd, band, "dr4")
+            out[band][lo : lo + chunk, :w, :w] = cholesky(
+                r * sd[:, :, None] * sd[:, None]
+            )
+    return out
 
 
 def prepare(a):
@@ -160,7 +195,11 @@ def prepare(a):
     a.out.mkdir(parents=True, exist_ok=True)
     np.save(a.out / "x.npy", x)
     np.save(a.out / "e.npy", e)
-    save(a.out / "stars.npz", **stars, dr4_source_id=dr4)
+    bank = faint_donors(x, e, stars["role"], names, a.donors)
+    save(a.out / "donors.npz", **bank)
+    save(
+        a.out / "stars.npz", **stars, dr4_source_id=dr4
+    )  # last: the folder is complete
     had = np.isfinite(np.load(a.prepared / "x.npy", mmap_mode="r")[:, spectrum[0]])
     has = np.isfinite(x[:, spectrum[0]])
     moved = np.abs(x[:, names.index("G")] - old)[found]
@@ -168,6 +207,7 @@ def prepare(a):
         stars=len(dr4), with_dr4_id=int(len(ids)), found=int(found.sum()),
         spectrum_dr3=int(had.sum()), spectrum_dr4=int(has.sum()),
         lost=int((had & ~has).sum()), gained=int((has & ~had).sum()),
+        donors=len(bank["x"]),
         g_moved_median=float(np.nanmedian(moved)),
         g_moved_over_0p1=int((moved > 0.1).sum()),
     )  # fmt: skip
@@ -181,6 +221,7 @@ def main(argv=None):
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--neighbourhood", type=Path, default=NBHD)
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--donors", type=int, default=40_000)
     prepare(p.parse_args(argv))
 
 

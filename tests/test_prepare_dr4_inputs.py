@@ -16,6 +16,11 @@ import prepare_dr4_inputs as P  # noqa: E402
 from test_v11_dr4 import WL, black_bodies, table  # noqa: E402
 from torchgaiaxp.simulator import simulate_spectra  # noqa: E402
 
+from masked_stellar_autoencoder.training.degrade import (  # noqa: E402
+    Columns,
+    FaintDonors,
+)
+
 NAMES = ["G", "BP", "RP", "W1", "EBV", "PARALLAX", "pmra", "pmdec", "RA", "DEC"]
 NAMES += [f"{b}_{i}" for b in ("bp", "rp") for i in range(1, 56)]
 
@@ -68,7 +73,7 @@ def test_the_gaia_columns_become_those_of_dr4(tmp_path):
     x = np.full((7, len(NAMES)), 7.0, "f4")
     np.save(data / "x.npy", x)
     np.save(data / "e.npy", x / 100)
-    np.savez(data / "stars.npz", source_id=dr3, role=np.arange(7))
+    np.savez(data / "stars.npz", source_id=dr3, role=np.zeros(7, "i1"))
     (tmp_path / "cfg.yaml").write_text(yaml.dump({"data": {"feature_cols": NAMES}}))
     argv = [f"--{k}={tmp_path / k}" for k in ("gaia", "xp", "out")]
     argv += [f"--prepared={data}", f"--config={tmp_path / 'cfg.yaml'}", "--workers=1"]
@@ -81,7 +86,7 @@ def test_the_gaia_columns_become_those_of_dr4(tmp_path):
     ok = known >= 0
     assert (stars["dr4_source_id"][ok] == sid[known[ok]]).all()
     assert (stars["dr4_source_id"][~ok] == 0).all()
-    assert (stars["role"] == np.arange(7)).all()
+    assert (stars["source_id"] == dr3).all() and (stars["role"] == 0).all()
     np.testing.assert_allclose(x[ok, at["G"]], g[known[ok]], rtol=1e-6)
     np.testing.assert_allclose(x[ok, at["PARALLAX"]], known[ok])
     np.testing.assert_allclose(e[ok, at["BP"]], 0.010857, rtol=1e-3)
@@ -95,3 +100,15 @@ def test_the_gaia_columns_become_those_of_dr4(tmp_path):
     np.testing.assert_allclose(x[seen][:, bp[:51]], c[:, :51] / f[:, None], rtol=1e-5)
     s = xp.errors[known[seen], 0].numpy()
     np.testing.assert_allclose(e[seen][:, bp[:51]], s[:, :51] / f[:, None], rtol=1e-5)
+
+    donors = np.load(tmp_path / "out" / "donors.npz")
+    np.testing.assert_array_equal(donors["x"], x[seen])
+    for b, w in (("bp", 51), ("rp", 55)):
+        cov = donors[b] @ donors[b].transpose(0, 2, 1)
+        sd = np.sqrt(np.einsum("nii->ni", cov))
+        own = e[seen][:, [at[f"{b}_{i}"] for i in range(1, 56)]]
+        np.testing.assert_allclose(sd[:, :w], own[:, :w], rtol=1e-4)
+        assert (sd[:, w:] == 0).all()
+    faint = FaintDonors(donors["x"], donors["e"], donors, Columns(NAMES))
+    y, _ = faint.degrade(torch.as_tensor(x[seen]), torch.as_tensor(e[seen]))
+    assert np.isfinite(y[:, bp[:51]].numpy()).all() and np.isnan(y[:, bp[51:]]).all()

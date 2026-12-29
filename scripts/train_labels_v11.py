@@ -783,8 +783,9 @@ def report(m, d, out: Path):
                   [(r["arm"], r["light"], NAMES[r["label"]], r["kind"], r["n"], f"{r['claimed']:.2f}",
                     f"{r['real']:.2f}", f"{r['ci'][0]:.2f} to {r['ci'][1]:.2f}")
                    for r in m["bits"] if r["form"] == "corrected"])  # fmt: skip
-    out_ += ["## Catalogues through their maps (as observed)", ""]
-    rows = [r for r in m["catalogues"] if r["light"] == "as observed" and r["arm"] == "learned"]  # fmt: skip
+    arm = min((r["arm"] for r in m["catalogues"]), key=ARMS.index, default=None)
+    out_ += [f"## Catalogues through their maps (as observed, {arm})", ""]
+    rows = [r for r in m["catalogues"] if r["light"] == "as observed" and r["arm"] == arm]  # fmt: skip
     rows.sort(key=lambda r: (L.LABELS.index(r["label"]), r["kind"], -r["n"]))
     out_ += table(["label", "stars", "catalogue", "labels", "bias", "typical error", "in 68 %"],
                   [(NAMES[r["label"]], r["kind"], r["catalogue"], r["n"], num(r["label"], r["bias"]),

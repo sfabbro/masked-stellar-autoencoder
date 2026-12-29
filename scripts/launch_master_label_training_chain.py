@@ -1913,6 +1913,37 @@ STEPS["labels-v11-train"] = {
     "cpu": 2,  # all arrays are on the GPU
 }
 
+# Gaia DR4 values for the same stars (reads 2 TB of spectra once, no GPU).
+STEPS["dr4-inputs"] = dict(
+    run_id="dr4_inputs_20261229",
+    gpu=0,
+    ram=40,
+    cpu=8,
+    command=(
+        "env OMP_NUM_THREADS=1 python -u scripts/prepare_dr4_inputs.py --workers 8"
+        f" --prepared {ROOT}pretraining_control_20261224/data --config {MS_V10[1]}"
+        " --gaia /arc/projects/hats/gaia/dr4"
+        " --xp /arc/projects/hats/gaia/dr4_xp_continuous"
+        ' --out "$experiment_output"'
+    ),
+    files=[MS_V10[1]],
+)
+# The training of labels-v11-train on them, with its records and its maps, kept fixed.
+_MAPS = ROOT + STEPS["labels-v11-maps"]["run_id"]
+STEPS["labels-v11-dr4"] = {
+    **STEPS["labels-v11-train"],
+    "run_id": "labels_v11_dr4_20261229",
+    "command": (
+        'mkdir -p "$experiment_output"'
+        f' && cp -r {_MAPS}/records.npz {_MAPS}/maps "$experiment_output/"'
+        ' && "${pixi_run[@]}" '
+        + STEPS["labels-v11"]["command"].replace(
+            "pretraining_control_20261224/data", STEPS["dr4-inputs"]["run_id"]
+        )
+        + " --arms frozen"
+    ),
+}
+
 
 def pushed_head() -> tuple[str, str]:
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
