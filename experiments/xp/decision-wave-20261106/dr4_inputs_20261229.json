@@ -1,0 +1,24 @@
+{
+  "run_id": "dr4_inputs_20261229",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/dr4_inputs_20261229",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/dr4_inputs_20261229",
+  "source_commit": "b1b800827e91465862cc20c9c9e94c46bd5c6da2",
+  "branch": "wip/project-thread-i4xgrw",
+  "command": "env OMP_NUM_THREADS=1 python -u scripts/prepare_dr4_inputs.py --workers 8 --prepared /arc/projects/astroai/msa/runs/pretraining_control_20261224/data --config configs/finetune-multisurvey-20261121-v10.yaml --gaia /arc/projects/hats/gaia/dr4 --xp /arc/projects/hats/gaia/dr4_xp_continuous --out \"$experiment_output\"",
+  "utc": "2026-12-29T23:24:40.291953+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "t7cjj38e"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 8,
+    "ram": 40
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {
+    "configs/finetune-multisurvey-20261121-v10.yaml": "7e57eebf11267bebfd9d9777b7f746352f6e1cb0c7806d5311110678ccadc70c"
+  },
+  "payload_sha256": "67692a66b1d7e52d1e7ca166364c6891b941665f031885c5d98bb2aaa4759866"
+}
