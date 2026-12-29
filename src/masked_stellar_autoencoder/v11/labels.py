@@ -289,9 +289,10 @@ def star_loglik(mixture, batch: Batch, maps: SurveyMaps, iterations=1):
     component of ``mixture`` = (log weights ``[B, K]``, means ``[B, K, 5]``, covariances
     ``[B, K, 5, 5]``), and the updated means and covariances.
 
-    The last column holds the values below a catalogue's floor.
+    The last column holds the values below a catalogue's floor. In double precision: after
+    a value good to 0.001 dex, single precision leaves a covariance that is not positive.
     """
-    _, mean, cov = mixture
+    mean, cov = (t.double() for t in mixture[1:])
     dtype, out = mean.dtype, []
     eye = torch.eye(D, device=mean.device, dtype=dtype)
     wide = torch.diag(mean.new_tensor(FAILED) ** 2)

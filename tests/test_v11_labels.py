@@ -161,3 +161,16 @@ def test_a_copied_value_shares_the_vote_of_its_source():
     y[:, 0] = [0.1, 0.1, 0.1, 0.0, 0.0, 0.4, 0.6]  # the last pair differs in Teff
     vote = votes(star, cat, y, np.array([5, 6, 7]), np.array([True, False, False]))
     assert vote.tolist() == [6, 6, 7, 5, 6, 5, 6]
+
+
+def test_very_precise_values_keep_the_likelihood_finite():
+    torch.manual_seed(0)
+    _, records, maps, _ = made_up()
+    with torch.no_grad():
+        maps.log_floor[:, :2], maps.log_error[:] = -8.0, -9.0
+    stars = torch.arange(len(records.count))[records.count > 1]
+    raw = torch.randn(len(stars), 3 * 21, requires_grad=True)
+    mixture = L._mixture(3 * raw, 3, torch.zeros(5), torch.zeros(5))
+    value = L.total_loglik(mixture, records.draw(stars), maps)
+    assert torch.isfinite(value).all()
+    assert torch.isfinite(torch.autograd.grad(value.sum(), raw)[0]).all()

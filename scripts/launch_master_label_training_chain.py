@@ -1893,6 +1893,11 @@ STEPS["labels-v11-maps"] = {
     "run_id": "labels_v11_maps_20261229",
     "command": STEPS["labels-v11-start"]["command"].split(" --give ")[0],
 }
+# The training on these maps, in the same folder.
+STEPS["labels-v11-train"] = {
+    **STEPS["labels-v11"],
+    "run_id": STEPS["labels-v11-maps"]["run_id"],
+}
 
 
 def pushed_head() -> tuple[str, str]:
