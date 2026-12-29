@@ -1818,7 +1818,7 @@ STEPS["pretraining-control-2"] = dict(
     files=[MS_V10[1]],
 )
 
-# Which labels does the staged sensus release hold for how many stars, how well do its
+# Which labels does the sensus release hold for how many stars, how well do its
 # catalogues agree, and how do the errors of Teff, log g and [Fe/H] go together
 # (scripts/label_coverage.py)? CPU only; reads, and writes small tables.
 STEPS["label-coverage"] = dict(
@@ -1828,7 +1828,7 @@ STEPS["label-coverage"] = dict(
     cpu=16,
     command=(
         "python -u scripts/label_coverage.py --workers 14"
-        " --release /arc/projects/astroai/sensus/release/20261227b"
+        " --release /arc/projects/hats/sensus/20261227"
         f" --predictions {ROOT}pretraining_control_20261224"
         ' --out "$experiment_output"'
     ),
