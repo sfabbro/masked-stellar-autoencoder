@@ -251,6 +251,28 @@ contracts:
           catwise_w1: {value: w1mpro, error: w1sigmpro}
           catwise_w2: {value: w2mpro, error: w2sigmpro}
 
+  gaia_dr4:
+    description: >
+      Gaia DR4 alone: gaia_source joined to the continuous mean spectra, which have 51 BP
+      and 55 RP coefficients in another basis than DR3's and need an offset per star.
+    xp:
+      release: dr4
+      coefficients: {bp: bp_coefficients, rp: rp_coefficients}
+      errors: {bp: bp_coefficient_errors, rp: rp_coefficient_errors}
+      correlations: {bp: bp_coefficient_correlations, rp: rp_coefficient_correlations}
+      g_mag: phot_g_mean_mag
+    surveys:
+      gaia:
+        bands:
+          gaia_g: {value: phot_g_mean_mag, error_flux_over_error: phot_g_mean_flux_over_error}
+          gaia_bp: {value: phot_bp_mean_mag, error_flux_over_error: phot_bp_mean_flux_over_error}
+          gaia_rp: {value: phot_rp_mean_mag, error_flux_over_error: phot_rp_mean_flux_over_error}
+      gaia_astrometry:
+        bands:
+          parallax: {value: parallax, error: parallax_error}
+          pmra: {value: pmra, error: pmra_error}
+          pmdec: {value: pmdec, error: pmdec_error}
+
   gaia_master_v2:
     description: >
       MSA-IN v2 (data.md 2.7): the Gaia-anchored full-wavelength master written by

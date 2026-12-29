@@ -2,16 +2,17 @@
 the column contracts that read each band from a table.
 
 The contract lives in ``contract.yaml`` next to this module and is validated on load
-(unknown keys, duplicate names, bad kinds and malformed rules raise). Two contracts
+(unknown keys, duplicate names, bad kinds and malformed rules raise). Three contracts
 are defined:
 
 * ``gaia_keyed_v1a``: today's Gaia-keyed bands (Gaia G/BP/RP, XP, PS1, SDSS,
   SkyMapper, 2MASS, CatWISE, parallax/pm, SFD) in the native column names of each
   source, as partition-aligned trees joined on ``source_id``;
 * ``gaia_master_v2``: the xmatcher ``ray-anchor`` full-wavelength master
-  (``<column>_<tag>`` per survey, ``<tag>_quality`` match flags).
+  (``<column>_<tag>`` per survey, ``<tag>_quality`` match flags);
+* ``gaia_dr4``: Gaia DR4 alone, ``gaia_source`` with its continuous mean spectra.
 
-Both feed the same band list, so a model trained on v1a loads and keeps training on
+All feed the same band list, so a model trained on v1a loads and keeps training on
 the master without code changes: bands that a table lacks are absent for every row.
 
 Reading (:class:`ContractReader.read`) turns an Arrow table into dense arrays
@@ -35,7 +36,9 @@ import yaml
 
 CONTRACT_PATH = Path(__file__).with_name("contract.yaml")
 KINDS = ("mag", "xp", "cond")
-N_XP = 55
+N_XP = 55  # slots per band in the registry
+# BP and RP coefficients of a Gaia release; the slots after them stay empty.
+XP_WIDTH = {"dr3": (55, 55), "dr4": (51, 55)}
 N_XP_CORR = N_XP * (N_XP - 1) // 2
 MAG_PER_LN = 2.5 / math.log(10.0)  # 1.0857...: sigma_m = MAG_PER_LN * sigma_f / f
 NMGY_ZP = 22.5
@@ -243,8 +246,12 @@ def _validate_contract(name: str, c: dict, by_name: dict, surveys: dict) -> None
         _unknown(
             f"contracts.{name}.xp",
             xp,
-            {"coefficients", "errors", "correlations", "g_mag"},
+            {"coefficients", "errors", "correlations", "g_mag", "release"},
         )
+        if xp.get("release", "dr3") not in XP_WIDTH:
+            raise ValueError(
+                f"contracts.{name}.xp.release must be one of {sorted(XP_WIDTH)}"
+            )
         for k in ("coefficients", "errors", "correlations"):
             if set(xp.get(k, {})) != {"bp", "rp"}:
                 raise ValueError(f"contracts.{name}.xp.{k} needs bp and rp")
@@ -286,10 +293,12 @@ class ContractArrays:
 
     values: np.ndarray  # [n, n_bands] float32 (XP slots left NaN; filled by data.py)
     errors: np.ndarray  # [n, n_bands] float32
-    xp_coefficients: np.ndarray | None  # [n, 2, 55] float64 raw e-/s, NaN absent
+    # XP, zero in the slots that the release does not use, NaN where a star has none
+    xp_coefficients: np.ndarray | None  # [n, 2, 55] float64 raw e-/s
     xp_errors: np.ndarray | None  # [n, 2, 55] float64
     xp_correlations: np.ndarray | None  # [n, 2, 1485] float32 packed, or None
     present_counts: dict[str, int]  # band name -> rows present
+    xp_release: str = "dr3"
 
 
 def _col(table, name: str):
@@ -317,23 +326,45 @@ def _numeric(table, name: str, index: int | None = None) -> np.ndarray:
     )
 
 
-def _list_matrix(table, name: str, width: int, dtype) -> np.ndarray:
+def _list_matrix(table, name: str, width: int, dtype, slots: int = 0) -> np.ndarray:
+    """Lists of ``width`` numbers as rows, zero from ``width`` to ``slots``; a null or
+    empty list is a row of NaN. Any other length is an error: it means the table of
+    another Gaia release, whose stars would silently count as having no spectrum."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
     arr = _col(table, name)
     n = len(arr)
-    out = np.full((n, width), np.nan, dtype)
-    lengths = pc.fill_null(pc.list_value_length(arr), -1).to_numpy(zero_copy_only=False)
+    out = np.full((n, max(slots, width)), np.nan, dtype)
+    lengths = pc.fill_null(pc.list_value_length(arr), 0).to_numpy(zero_copy_only=False)
     ok = lengths == width
-    if ok.all():
-        out[:] = (
-            arr.flatten().to_numpy(zero_copy_only=False).reshape(n, width).astype(dtype)
+    other = np.unique(lengths[~ok & (lengths > 0)])
+    if len(other):
+        raise ValueError(
+            f"column {name} has lists of {other[:5].tolist()} numbers, not {width}: "
+            "check xp.release of the contract"
         )
-    elif ok.any():
-        good = arr.filter(pa.array(ok)).flatten().to_numpy(zero_copy_only=False)
-        out[ok] = good.reshape(-1, width).astype(dtype)
+    if ok.any():
+        good = arr if ok.all() else arr.filter(pa.array(ok))
+        good = good.flatten().to_numpy(zero_copy_only=False)
+        out[ok, :width] = good.reshape(-1, width)
+        out[ok, width:] = 0
     return out
+
+
+def correct_xp(coefficients: np.ndarray, release: str) -> np.ndarray:
+    """Raw coefficients ``[n, 2, 55]`` with Gaia's published correction, once per star.
+
+    DR4 adds an offset that depends on a band's first coefficient; DR3 has none. The
+    filter operators expect corrected coefficients.
+    """
+    if release == "dr3":
+        return coefficients
+    import torch
+    from torchgaiaxp import XPSpectra
+
+    c = torch.as_tensor(np.asarray(coefficients, np.float64))
+    return XPSpectra(coefficients=c, release=release).corrected().coefficients.numpy()
 
 
 def _rule_mask(table, rule: dict) -> np.ndarray:
@@ -453,6 +484,7 @@ class ContractReader:
                     r["quality"] = [_subst_rule(q, t) for q in r.get("quality", [])]
                     resolved.append(r)
                 self.plan.append((registry.index(bname), resolved, squal, verified))
+        self.xp_release = (self.contract.get("xp") or {}).get("release", "dr3")
         self.use_xp = self.contract.get("xp") is not None and (
             keep is None or any(registry[n].kind == "xp" for n in keep)
         )
@@ -603,31 +635,34 @@ class ContractReader:
         if self.use_xp:
             xp = self.contract["xp"]
             if xp["coefficients"]["bp"] in names:
-                xc = np.stack(
-                    [
-                        _list_matrix(table, xp["coefficients"][b], N_XP, np.float64)
-                        for b in ("bp", "rp")
-                    ],
-                    axis=1,
-                )
-                xe = np.stack(
-                    [
-                        _list_matrix(table, xp["errors"][b], N_XP, np.float64)
-                        for b in ("bp", "rp")
-                    ],
-                    axis=1,
-                )
-                if xp["correlations"]["bp"] in names:
-                    xr = np.stack(
+                bands = list(zip(("bp", "rp"), XP_WIDTH[self.xp_release], strict=True))
+                xc, xe = (
+                    np.stack(
                         [
-                            _list_matrix(
-                                table, xp["correlations"][b], N_XP_CORR, np.float32
-                            )
-                            for b in ("bp", "rp")
+                            _list_matrix(table, xp[k][b], w, np.float64, N_XP)
+                            for b, w in bands
                         ],
                         axis=1,
                     )
-        return ContractArrays(values, errors, xc, xe, xr, counts)
+                    for k in ("coefficients", "errors")
+                )
+                xc = correct_xp(xc, self.xp_release)
+                if xp["correlations"]["bp"] in names:
+                    # row by row below the diagonal, so a shorter band comes first
+                    xr = np.stack(
+                        [
+                            _list_matrix(
+                                table,
+                                xp["correlations"][b],
+                                w * (w - 1) // 2,
+                                np.float32,
+                                N_XP_CORR,
+                            )
+                            for b, w in bands
+                        ],
+                        axis=1,
+                    )
+        return ContractArrays(values, errors, xc, xe, xr, counts, self.xp_release)
 
     def g_mag_column(self) -> str | None:
         xp = self.contract.get("xp")

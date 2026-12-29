@@ -106,7 +106,9 @@ def build_components(
             cands,
             strict=fic.bands is not None,
         )
-        operator = build_operator(reg, bands, fic.integration_step_nm)
+        operator = build_operator(
+            reg, bands, fic.integration_step_nm, reader.xp_release
+        )
         fi = FilterIntegralLoss(
             len(bands),
             fic.nu,

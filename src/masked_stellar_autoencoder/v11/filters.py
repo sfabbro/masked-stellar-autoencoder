@@ -50,6 +50,7 @@ FILTER_DIR = Path(__file__).with_name("filters")
 C_NM_PER_S = 2.99792458e17
 AB_ZP_SI = -56.10  # m_AB = -2.5 log10(f_nu / W m^-2 Hz^-1) - 56.10 (3631 Jy)
 COLOUR_SYSTEM = "DR3_Gaia_Vega"
+DR4_NAMES = {"DR3_DECam": "DR4_DES"}  # systems whose name differs in more than DR3
 COLOUR_BANDS = ("BP", "RP")
 XP_RANGE_NM = (330.0, 1050.0)
 
@@ -113,27 +114,42 @@ def select_fi_bands(
     return out
 
 
+def _release_system(system: str, release: str) -> str:
+    """The packaged system (named for DR3 in the contract) of a release."""
+    if release == "dr3":
+        return system
+    return DR4_NAMES.get(system, system.replace("DR3_", f"{release.upper()}_", 1))
+
+
 def _packaged_vector(system: str, band: str) -> tuple[np.ndarray, float]:
     """Merged design ``[110]`` (BP then RP) and zero point of a packaged band."""
     from torchgaiaxp import _assets
     from torchgaiaxp.design import XPDesign
 
     design = XPDesign.photometric(system, dtype=torch.float64)
+    release = design.release
     if band not in design.bands:
         raise KeyError(f"{system} has no band {band!r}; bands {design.bands}")
     j = design.bands.index(band)
     d = design.design  # [2, nb, 55]
     w = design.merge  # [2, nb]
     vec = torch.cat([w[0, j] * d[0, j], w[1, j] * d[1, j]]).numpy()
-    zp = float(_assets.tensor("systems", f"{design.system}/zero_points")[j])
-    off = _assets.tensor("systems", f"{design.system}/offsets")
+    zp = float(
+        _assets.tensor("systems", f"{design.system}/zero_points", release=release)[j]
+    )
+    off = _assets.tensor("systems", f"{design.system}/offsets", release=release)
     if float(off[j]) != 0.0:
         raise ValueError(f"{system}:{band} is a standardised band (offset); not linear")
     return vec, zp
 
 
-def svo_integrate_vector(filter_id: str, step_nm: float = 0.25) -> np.ndarray:
-    """``a_b`` [110] in f_nu (W m^-2 Hz^-1 per unit coefficient), via XPSpectra.integrate."""
+def svo_integrate_vector(
+    filter_id: str, step_nm: float = 0.25, release: str = "dr3"
+) -> np.ndarray:
+    """``a_b`` [110] in f_nu (W m^-2 Hz^-1 per unit coefficient), via XPSpectra.integrate.
+
+    ``input_corrected``: without it torchgaiaxp adds the DR4 offset of a star to every
+    unit vector. The reader corrects each star once (``schema.correct_xp``)."""
     from torchgaiaxp import Sampled, XPSpectra
 
     wl, t = load_svo_curve(filter_id)
@@ -143,7 +159,8 @@ def svo_integrate_vector(filter_id: str, step_nm: float = 0.25) -> np.ndarray:
     grid = torch.linspace(lo, hi, n, dtype=torch.float64)
     passband = Sampled(torch.as_tensor(wl), torch.as_tensor(t), fill=0.0)
     unit = torch.eye(2 * N_XP, dtype=torch.float64).reshape(2 * N_XP, 2, N_XP)
-    flux_lambda, _ = XPSpectra(coefficients=unit).integrate(passband, grid)
+    xp = XPSpectra(coefficients=unit, release=release, input_corrected=True)
+    flux_lambda, _ = xp.integrate(passband, grid)
     tg = passband(grid)
     lam2 = torch.trapezoid(tg * grid, grid) / torch.trapezoid(tg / grid, grid)
     a = flux_lambda * lam2 / C_NM_PER_S
@@ -190,32 +207,38 @@ class FilterOperator:
             "bands": list(self.bands),
             "routes": list(self.routes),
             "zero_points": self.zero_points.tolist(),
-            "colour": f"{COLOUR_SYSTEM}:{COLOUR_BANDS[0]}-{COLOUR_BANDS[1]}",
+            "colour": f"{self.routes[-1].split(':')[1]}:{'-'.join(COLOUR_BANDS)}",
         }
 
 
 def build_operator(
-    registry: BandRegistry, band_names: list[str], step_nm: float = 0.25
+    registry: BandRegistry,
+    band_names: list[str],
+    step_nm: float = 0.25,
+    release: str = "dr3",
 ) -> FilterOperator:
+    """``release``: the Gaia release of the coefficients, corrected if it is DR4."""
     cols, routes, zps = [], [], []
     for name in band_names:
         b = registry[name]
         if b.xp_system:
             system, band = b.xp_system.split(":")
+            system = _release_system(system, release)
             vec, zp = _packaged_vector(system, band)
-            routes.append(f"packaged:{b.xp_system}")
+            routes.append(f"packaged:{system}:{band}")
         elif b.svo:
-            vec, zp = svo_integrate_vector(b.svo, step_nm), AB_ZP_SI
+            vec, zp = svo_integrate_vector(b.svo, step_nm, release), AB_ZP_SI
             routes.append(f"svo:{b.svo}")
         else:
             raise ValueError(f"{name}: no passband (xp_system or svo)")
         cols.append(vec)
         zps.append(zp)
+    colour = _release_system(COLOUR_SYSTEM, release)
     for band in COLOUR_BANDS:
-        vec, zp = _packaged_vector(COLOUR_SYSTEM, band)
+        vec, zp = _packaged_vector(colour, band)
         cols.append(vec)
         zps.append(zp)
-        routes.append(f"packaged:{COLOUR_SYSTEM}:{band}")
+        routes.append(f"packaged:{colour}:{band}")
     zps = np.asarray(zps, np.float64)
     matrix = np.stack(cols, axis=1) * np.power(10.0, -0.4 * (zps - 8.5))[None, :]
     return FilterOperator(

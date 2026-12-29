@@ -58,7 +58,14 @@ from masked_stellar_autoencoder.data.msa_split import (  # noqa: F401  (re-expor
 )
 
 from .filters import FilterOperator, exact_band_variance
-from .schema import N_XP, BandRegistry, ContractArrays, ContractReader, xp_normalisation
+from .schema import (
+    N_XP,
+    XP_WIDTH,
+    BandRegistry,
+    ContractArrays,
+    ContractReader,
+    xp_normalisation,
+)
 
 PARTITION_CODE = {"FIT": 0, "DEV": 1, "CAL": 2, "TEST": 3}
 RESERVED = 4
@@ -269,12 +276,15 @@ def assemble(
             f = xp_normalisation(g_mag[has])
             cn = c[has].reshape(-1, 2 * N_XP) / f[:, None]
             en = e[has].reshape(-1, 2 * N_XP) / f[:, None]
-            xi = registry.xp_indices
+            used = np.concatenate(
+                [np.arange(N_XP) < w for w in XP_WIDTH[arrays.xp_release]]
+            )
+            xi = registry.xp_indices[used]
             v = values[has]
-            v[:, xi] = cn
+            v[:, xi] = cn[:, used]
             values[has] = v
             er = errors[has]
-            er[:, xi] = en
+            er[:, xi] = en[:, used]
             errors[has] = er
             if operator is not None:
                 a = torch.as_tensor(operator.matrix)
