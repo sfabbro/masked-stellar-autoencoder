@@ -3,6 +3,7 @@
 usage: score_all_the_stars.py --out DIR [--catalogue PATH] [--set-column KEY=NAME ...]
        score_all_the_stars.py --inspect [--catalogue PATH]
        score_all_the_stars.py --out DIR --staged DIR/staged       (rescore, no big reads)
+       score_all_the_stars.py --out DIR --rows-of STARS.npz       (rows only, no scores)
 
 All The Stars (Ji et al. 2026, Zenodo 10.5281/zenodo.25065851) gives Teff, log g
 and [M/H] for 300 M Gaia DR4 sources with G < 18. No model is run here: published
@@ -38,7 +39,8 @@ Column names: the archive page names only some columns, so names are matched to
 is not found. ``--set-column fe_h=NAME`` settles it.
 
 Outputs: ``staged/`` (catalogue rows of the scored stars, references),
-``metrics.json``, ``report.md``.
+``metrics.json``, ``report.md``. With ``--rows-of`` only ``rows.parquet``: the catalogue
+rows of the held-out stars (``role`` above 0) of a ``stars.npz`` (pretraining_control.py).
 """
 
 from __future__ import annotations
@@ -104,6 +106,11 @@ CANDIDATES = {
     "teff_cool_std": ("teff_cool_std",),
     "wise": ("has_wise", "has_catwise", "wise_available", "flag_wise"),
     "twomass": ("has_2mass", "has_twomass", "tmass_available", "flag_2mass"),
+    "in_training": ("in_training",),
+    "training_src": ("in_training_src",),
+    "tier_teff": ("s2_teff_tier",),
+    "tier_logg": ("s2_logg_tier",),
+    "tier_fe_h": ("s2_mh_tier", "s2_m_h_tier", "s2_feh_tier", "s2_fe_h_tier"),
 }
 # errors and out-of-fold values are required: the seen-star rule and seismic check use them
 REQUIRED = ("source_id", *PARAMS, *(f"e_{p}" for p in PARAMS), *(f"oof_{p}" for p in PARAMS))  # fmt: skip
@@ -557,6 +564,17 @@ def _kv(items) -> dict:
     return out
 
 
+def rows_by_dr3(a, columns, files, dr3_ids):
+    """Catalogue rows of these DR3 stars with both ids, and counts."""
+    keys = dr4_ids(dr3_ids, a.nbhd, a.workers)
+    rows, counts = read_catalogue(files, columns, keys.source_id)
+    rows = rows.rename(columns=dict(source_id="dr4_source_id")).merge(
+        keys.rename(columns=dict(source_id="dr4_source_id", dr3_source_id="source_id")),
+        on="dr4_source_id",
+    )
+    return rows, counts | dict(with_dr4_id=len(keys))
+
+
 def stage(a, columns, files, out: Path) -> None:
     """References of the TEST stars and their catalogue rows, as slim parquet files."""
     import yaml
@@ -568,16 +586,11 @@ def stage(a, columns, files, out: Path) -> None:
         rec = {k: z[k] for k in z.files}
     refs = build_references(rec, table, part, censor)
     log(f"{refs.source_id.nunique()} TEST stars with a reference")
-    keys = dr4_ids(refs.source_id.unique(), a.nbhd, a.workers)
-    rows, counts = read_catalogue(files, columns, keys.source_id)
-    rows = rows.rename(columns=dict(source_id="dr4_source_id")).merge(
-        keys.rename(columns=dict(source_id="dr4_source_id", dr3_source_id="source_id")),
-        on="dr4_source_id",
-    )
+    rows, counts = rows_by_dr3(a, columns, files, refs.source_id.unique())
     out.mkdir(parents=True, exist_ok=True)
     refs.to_parquet(out / "references.parquet", index=False)
     rows.to_parquet(out / "all_the_stars.parquet", index=False)
-    counts |= dict(columns=columns, with_dr4_id=len(keys))
+    counts |= dict(columns=columns)
     (out / "staged.json").write_text(json.dumps(counts, indent=2) + "\n")
 
 
@@ -649,6 +662,7 @@ def main(argv=None):
         help="table splits the --predictions models have seen (default 0,1)",
     )
     p.add_argument("--staged", type=Path, help="score a finished staged/ folder")
+    p.add_argument("--rows-of", type=Path, help="only the rows of a stars.npz")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--out", type=Path)
     a = p.parse_args(argv)
@@ -674,6 +688,14 @@ def main(argv=None):
         log(f"columns: {columns}")
         log(f"not found: {[k for k in CANDIDATES if k not in columns]}")
         if a.inspect:
+            return
+        if a.rows_of:
+            with np.load(a.rows_of) as z:
+                ids = z["source_id"][z["role"] > 0]
+            rows, counts = rows_by_dr3(a, columns, files, ids)
+            a.out.mkdir(parents=True, exist_ok=True)
+            rows.to_parquet(a.out / "rows.parquet", index=False)
+            log(f"{len(rows)} rows of {len(ids)} stars: {counts}")
             return
         staged = a.out / "staged"
         stage(a, columns, files, staged)

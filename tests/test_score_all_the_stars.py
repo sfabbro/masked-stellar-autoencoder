@@ -150,6 +150,20 @@ def test_end_to_end(S, data, tmp_path):
     assert not (tmp_path / "x").exists()
 
 
+def test_rows_of_held_out_stars(S, data, tmp_path):
+    d, n = data
+    sid = pd.read_parquet(d / "original" / "cat.parquet").source_id.to_numpy()[::2] - 7
+    np.savez(tmp_path / "stars.npz", source_id=sid, role=np.arange(n) % 3)
+    S.main([str(x) for x in _args(d, tmp_path)] + ["--rows-of", str(tmp_path / "stars.npz")])  # fmt: skip
+    rows = pd.read_parquet(tmp_path / "rows.parquet")
+    lost = {700, 701}  # the merge and the unmatched star
+    assert set(rows.source_id) == {
+        s for i, s in enumerate(sid) if i % 3 and i not in lost
+    }
+    assert (rows.dr4_source_id == rows.source_id + 7).all()
+    assert not (tmp_path / "staged").exists()
+
+
 def test_columns_must_resolve(S, data, capsys):
     d, _ = data
     S.main(["--inspect", "--catalogue", str(d / "original")])

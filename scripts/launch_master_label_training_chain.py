@@ -1770,6 +1770,19 @@ STEPS["score-all-the-stars"] = dict(
     ),
     files=[],
 )
+# Its rows for the held-out stars of the pretraining control and of labels-v11.
+STEPS["all-the-stars-rows"] = dict(
+    run_id="all_the_stars_rows_20261229",
+    gpu=0,
+    ram=32,
+    cpu=4,
+    command=(
+        "python -u scripts/score_all_the_stars.py --workers 4"
+        f" --rows-of {ROOT}pretraining_control_20261224/data/stars.npz"
+        ' --out "$experiment_output"'
+    ),
+    files=[],
+)
 
 
 # Does the label-free pretraining help (scripts/pretraining_control.py)? Trees, the v10
