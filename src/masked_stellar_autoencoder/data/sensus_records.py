@@ -180,10 +180,51 @@ def _groups(names, registry, same) -> np.ndarray:
     return np.unique(key, return_inverse=True)[1]
 
 
+def votes(star, cat, y, group, compilation) -> np.ndarray:
+    """The group of each record. A record of a ``compilation`` (flag per catalogue) that
+    repeats the [Fe/H] of another catalogue for the star, and its Teff if both have one,
+    is a copy: it shares that catalogue's vote."""
+    vote = np.asarray(group)[cat].astype(np.int64)
+    at = np.flatnonzero(np.isfinite(y[:, FE_H]))
+    value = np.round(y[at, FE_H].astype(np.float64) * 1e4)
+    copy = np.asarray(compilation)[cat[at]]
+    order = np.lexsort((copy, value, star[at]))
+    at, value, copy = at[order], value[order], copy[order]
+    new = np.ones(len(at), bool)
+    new[1:] = (star[at[1:]] != star[at[:-1]]) | (value[1:] != value[:-1])
+    first = at[np.maximum.accumulate(np.where(new, np.arange(len(at)), 0))]
+    apart = np.abs(y[at, 0] - y[first, 0]) > 1e-3  # 1 K; False without a Teff
+    same = copy & ~np.asarray(compilation)[cat[first]] & ~apart
+    vote[at[same]] = vote[first[same]]
+    return vote
+
+
+def ranges(star, cat, y, n_cat: int):
+    """1st and 99th percentile of the labels of each catalogue's stars ``[C, 5]``, where
+    a star has the mean of its values: also of labels that the catalogue lacks."""
+    ids, at = np.unique(star, return_inverse=True)
+    seen = np.isfinite(y)
+    mean = np.full((len(ids), y.shape[1]), np.nan)
+    for k in range(y.shape[1]):
+        n = np.bincount(at[seen[:, k]], minlength=len(ids))
+        total = np.bincount(at[seen[:, k]], y[seen[:, k], k], minlength=len(ids))
+        mean[n > 0, k] = total[n > 0] / n[n > 0]
+    whole = np.nanpercentile(mean, (1, 99), axis=0)
+    lo, hi = np.tile(whole[0], (n_cat, 1)), np.tile(whole[1], (n_cat, 1))
+    order = np.argsort(cat, kind="stable")
+    for c, own in enumerate(np.split(order, np.cumsum(np.bincount(cat, minlength=n_cat))[:-1])):  # fmt: skip
+        for k in range(y.shape[1]):
+            v = mean[at[own], k]
+            v = v[np.isfinite(v)]
+            if len(v) >= 10:
+                lo[c, k], hi[c, k] = np.percentile(v, (1, 99))
+    return lo.astype("f4"), hi.astype("f4")
+
+
 def read(release: Release, cfg: dict, workers: int = 8, log=print) -> dict:
-    """All records of the release: ``source_id`` (Gaia DR4), ``cat``, ``y``, ``e``,
-    ``floor`` per record; ``names``, ``group``, ``reference``, ``lo``, ``hi`` per
-    catalogue (``lo``, ``hi``: the 1st and 99th percentile of its scaled values)."""
+    """All records of the release: ``source_id`` (Gaia DR4), ``cat``, ``vote``, ``y``,
+    ``e``, ``floor`` per record; ``names``, ``group``, ``reference``, ``lo``, ``hi`` per
+    catalogue (``lo``, ``hi``: the scaled range of its stars)."""
     use = release.trainable(("teff", "logg", "fe_h", "m_h", "alpha"))
     refs = cfg["references"]
     # a reference may use photometry, as the infrared flux method does
@@ -234,25 +275,19 @@ def read(release: Release, cfg: dict, workers: int = 8, log=print) -> dict:
     d["cat"] = new[d["cat"]].astype(np.int16)
     names = [names[i] for i in keep]
     reference = np.array([[c in refs[x] for x in LABELS] for c in names])
-    whole = np.nanpercentile(d["y"], (1, 99), axis=0)
-    lo, hi = np.tile(whole[0], (len(names), 1)), np.tile(whole[1], (len(names), 1))
-    order = np.argsort(d["cat"], kind="stable")
-    for c, at in enumerate(np.split(order, np.cumsum(np.bincount(d["cat"]))[:-1])):
-        for k in range(len(LABELS)):
-            v = d["y"][at, k]
-            v = v[np.isfinite(v)]
-            if len(v) >= 10:
-                lo[c, k], hi[c, k] = np.percentile(v, (1, 99))
+    lo, hi = ranges(d["source_id"], d["cat"], d["y"], len(names))
     group = _groups(names, release.table("catalogues.parquet"), cfg["same_data"])
-    return d | dict(names=np.array(names), group=group, reference=reference,
-                    lo=lo.astype("f4"), hi=hi.astype("f4"))  # fmt: skip
+    copies = np.isin(names, cfg.get("compilations") or [])
+    vote = votes(d["source_id"], d["cat"], d["y"], group, copies)
+    return d | dict(names=np.array(names), group=group, vote=vote.astype(np.int16),
+                    reference=reference, lo=lo, hi=hi)  # fmt: skip
 
 
-def shared(star, cat, group, n_cat: int, enough: int, seed: int = 0) -> np.ndarray:
-    """Stars with records of two groups or more, thinned so that a catalogue keeps about
+def shared(star, cat, vote, n_cat: int, enough: int, seed: int = 0) -> np.ndarray:
+    """Stars with records of two votes or more, thinned so that a catalogue keeps about
     ``enough`` of them; a star of a small catalogue always stays."""
-    pairs = np.unique(np.int64(star) * (group.max() + 1) + group[cat])
-    ids, n = np.unique(pairs // (group.max() + 1), return_counts=True)
+    pairs = np.unique(np.int64(star) * (vote.max() + 1) + vote)
+    ids, n = np.unique(pairs // (vote.max() + 1), return_counts=True)
     ids = ids[n > 1]
     on = np.isin(star, ids)
     star, cat = star[on], cat[on]

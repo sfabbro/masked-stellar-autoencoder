@@ -156,15 +156,28 @@ class SurveyMaps(nn.Module):
     """Maps and noise of every catalogue.
 
     ``reference [C, 5]``: labels whose scale the catalogue is. ``lo, hi [C, 5]``: the
-    range of the catalogue's values (scaled). ``mapped=False``: no map at all, only noise.
+    range of the catalogue's stars (scaled). ``mapped=False``: no map at all, only noise.
+    ``published [C, 5]``: labels that need a map; all if None. ``tied``: the references
+    of a label share one free map instead of having none (see ``on_references``).
     """
 
-    def __init__(self, reference, lo, hi, mapped: bool = True):
+    def __init__(self, reference, lo, hi, mapped=True, published=None, tied=False):
         super().__init__()
         reference = torch.as_tensor(np.asarray(reference), dtype=torch.bool)
         n, sd = len(reference), prior_width()
-        free = (sd > 0) & ~reference[..., None] & mapped
+        leader = torch.arange(n)[:, None].repeat(1, D)
+        fixed = reference.clone()
+        if tied:
+            for k in range(D):
+                at = reference[:, k].nonzero()[:, 0]
+                leader[at, k] = at[:1]
+                fixed[at[:1], k] = False
+        if published is not None:
+            fixed |= ~torch.as_tensor(np.asarray(published), dtype=torch.bool)
+        free = (sd > 0) & ~fixed[..., None] & mapped
         self.register_buffer("free", free)
+        self.register_buffer("reference", reference, persistent=False)
+        self.register_buffer("leader", leader, persistent=False)
         self.register_buffer("sd", torch.where(sd > 0, sd, 1.0))
         self.register_buffer("lo", torch.as_tensor(np.asarray(lo), dtype=torch.float32))
         self.register_buffer("hi", torch.as_tensor(np.asarray(hi), dtype=torch.float32))
@@ -181,6 +194,15 @@ class SurveyMaps(nn.Module):
 
     def beta(self):
         """``[C, 5, P]``."""
+        return self._terms()[self.leader, torch.arange(D, device=self.leader.device)]
+
+    def index(self, c: int):
+        """Where the terms of catalogue ``c`` are among all, flattened."""
+        k = torch.arange(D, device=self.leader.device)
+        p = torch.arange(P, device=self.leader.device)
+        return (((self.leader[c] * D + k) * P)[:, None] + p).flatten()
+
+    def _terms(self):
         beta = self.start + self.own * self.sd
         if len(self.at):
             moved = beta.new_zeros(beta.numel())
@@ -199,7 +221,7 @@ class SurveyMaps(nn.Module):
     def log_prior(self):
         floor = self.log_floor - self.log_floor.new_tensor(FLOOR).log()
         return -0.5 * (
-            (self.beta() / self.sd).square().sum()
+            (self._terms() / self.sd).square().sum()
             + (floor / 0.7).square().sum()
             + (torch.tril(self.mix, -1) / 0.5).square().sum()
             + (self.log_error / 0.4).square().sum()
@@ -215,7 +237,7 @@ class SurveyMaps(nn.Module):
         learn = torch.as_tensor(np.asarray(learn), device=free.device)
         on = learn[free // (D * P)]
         with torch.no_grad():
-            self.start.copy_(self.beta())
+            self.start.copy_(self._terms())
             self.own.zero_()
             low = torch.linalg.cholesky(precision[on][:, on])
             eye = torch.eye(len(low), device=low.device, dtype=low.dtype)
@@ -525,8 +547,7 @@ def _precision(records, stars, maps, people, batch: int, seed: int):
     a = torch.diag(maps.sd.flatten().double().repeat(n_cat)[free] ** -2)
     for p, block in blocks.items():
         c, d = divmod(p, n_cat)
-        i = place[c * D * P : (c + 1) * D * P]
-        j = place[d * D * P : (d + 1) * D * P]
+        i, j = place[maps.index(c)], place[maps.index(d)]
         block = block.view(D, D, P, P).permute(0, 2, 1, 3).reshape(D * P, D * P)
         ki, kj = i >= 0, j >= 0
         if bool(ki.any()) and bool(kj.any()):
@@ -603,16 +624,22 @@ def fit_shared(records: Records, stars, maps: SurveyMaps, steps=1000, batch=20_0
         )
         for _ in range(steps):
             rows = torch.randint(len(stars), (n,), device=stars.device, generator=gen)
-            b = records.draw(stars[rows], gen)
-            gain, out = _beyond_first(people(n), b, maps)
-            loss = -gain.mean() - maps.log_prior() / len(stars)
             opt.zero_grad(set_to_none=True)
+            loss = -maps.log_prior() / len(stars)
             loss.backward()
+            total, seen = float(loss.detach()), []
+            for part in stars[rows.sort()[0]].chunk(4):  # little padding, as above
+                b = records.draw(part, gen)
+                gain, (lp, mean, cov) = _beyond_first(people(len(part)), b, maps)
+                loss = -gain.sum() / n
+                loss.backward()
+                total += float(loss.detach())
+                seen.append((lp.detach().sum(-1, keepdim=True), mean.detach(), cov.detach()))  # fmt: skip
             opt.step()
             sched.step()
-            people.learn(*out, rate=0.1)
+            people.learn(*map(torch.cat, zip(*seen, strict=True)), rate=0.1)
         maps.own.requires_grad_(True)
-        return float(loss.detach())
+        return total
 
     log(f"shared stars: {len(stars)}, loss {descend(steps, mapped):.4f}")
     if not mapped:
@@ -627,6 +654,80 @@ def fit_shared(records: Records, stars, maps: SurveyMaps, steps=1000, batch=20_0
         # a moved scale moves the population and the noise, and these the scale
         descend(max(steps // 4, 1), False)
     return people, _precision(records, stars, maps, people, n, seed)
+
+
+@torch.no_grad()
+def posterior(records, stars, maps, people, batch=20_000, seed=0):
+    """Mean labels ``[N, 5]`` of ``stars`` from all their records."""
+    out, gen = [], torch.Generator(records.device).manual_seed(seed)
+    for part in torch.as_tensor(stars, device=records.device).split(batch):
+        prior = people(len(part))
+        lp, mean, cov = star_loglik(prior, records.draw(part, gen), maps, 2)
+        out.append(moments((torch.log_softmax(prior[0] + lp.sum(-1), 1), mean, cov))[0])
+    return torch.cat(out)
+
+
+@torch.no_grad()
+def on_references(records, stars, maps, people, most=5000):
+    """The same fit with the references as the common scale: ``(maps, people)``.
+
+    Hundreds of thousands of stars without a reference would bend a common scale that is
+    tied to a few thousand reference stars, wherever quadratic maps and a Gaussian
+    mixture describe them imperfectly. So ``fit_shared`` leaves the common scale free
+    (``tied`` maps: the references of a label have a map too, one for all of them), and
+    here that map becomes the scale: it is taken out of all other maps.
+    """
+    x = posterior(records, stars, maps, people)
+    beta = maps.beta().double()
+    at = records.start[stars].repeat_interleave(records.count[stars])
+    nth = torch.arange(len(at), device=at.device)
+    first = records.count[stars].cumsum(0) - records.count[stars]
+    star = torch.arange(len(stars), device=at.device).repeat_interleave(records.count[stars])  # fmt: skip
+    cat = records.cat[at + nth - first[star]]
+    new = SurveyMaps(maps.reference.cpu(), maps.lo.cpu(), maps.hi.cpu()).to(x.device)
+    new.load_state_dict(maps.state_dict())
+    new.start.zero_()
+    new.free &= ~new.reference[..., None]
+    ties = []
+    for k in range(D):
+        of = maps.reference[:, k].nonzero()[:, 0]
+        on = x[star[torch.isin(cat, of)]] if len(of) else x
+        q = torch.tensor([0.01, 0.99], dtype=x.dtype, device=x.device)
+        ties.append((beta[of[0], k] if len(of) else beta.new_zeros(P), *on.quantile(q, 0)))  # fmt: skip
+
+    def to_scale(x):
+        """Labels on the references' scale, and the derivative."""
+        out, jac = [], []
+        for k, (b, lo, hi) in enumerate(ties):
+            phi, dphi = basis(x, lo, hi)
+            out.append(x[..., k] + phi @ b)
+            jac.append(torch.eye(D, device=x.device, dtype=x.dtype)[k] + b @ dphi)
+        return torch.stack(out, -1), torch.stack(jac, -2)
+
+    own = torch.zeros_like(beta)
+    for c in range(len(beta)):
+        own_stars = x[star[cat == c]]
+        if not len(own_stars):
+            continue
+        own_stars = own_stars[:: -(-len(own_stars) // most)]
+        there = to_scale(own_stars)[0]
+        if len(there) >= 10:
+            low, high = there.quantile(there.new_tensor([0.01, 0.99]), 0)
+            new.lo[c], new.hi[c] = low.float(), high.float()
+        gap = publish(own_stars, beta[c], maps.lo[c].double(), maps.hi[c].double())[0] - there  # fmt: skip
+        phi = basis(there, new.lo[c].double(), new.hi[c].double())[0]
+        for k in range(D):
+            on = new.free[c, k]
+            if on.any():
+                f = phi[:, on] * new.sd[k, on]
+                a = f.T @ f / 0.01**2 + torch.eye(int(on.sum()), device=f.device, dtype=f.dtype)  # fmt: skip
+                own[c, k, on] = torch.linalg.solve(a, f.T @ gap[:, k] / 0.01**2)
+    new.own.copy_(own.float())
+    moved = Population(people.mean)
+    moved.weight = people.weight
+    moved.mean, jac = to_scale(people.mean)
+    moved.cov = jac @ people.cov @ jac.mT
+    return new, moved
 
 
 # ---------------------------------------------------------------- one label at a time

@@ -1886,6 +1886,13 @@ STEPS["labels-v11-start"] = dict(
     ),
     files=[MS_V10[1]],
 )
+# The maps again, with the references as the scale and copied values as one vote. If the
+# step above has not begun, its folder can take the three files of ``maps`` from here.
+STEPS["labels-v11-maps"] = {
+    **STEPS["labels-v11-start"],
+    "run_id": "labels_v11_maps_20261229",
+    "command": STEPS["labels-v11-start"]["command"].split(" --give ")[0],
+}
 
 
 def pushed_head() -> tuple[str, str]:

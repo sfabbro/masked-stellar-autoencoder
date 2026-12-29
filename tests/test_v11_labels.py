@@ -7,6 +7,7 @@ import numpy as np
 import torch
 from scipy.stats import multivariate_normal
 
+from masked_stellar_autoencoder.data.sensus_records import votes
 from masked_stellar_autoencoder.v11 import labels as L
 
 WIDE = np.full((1, L.D), 9.0)
@@ -117,9 +118,13 @@ def made_up(n=40_000, seed=0):
 def test_shared_stars_give_the_maps_back():
     torch.manual_seed(0)
     x, records, true, ref = made_up()
-    maps = L.SurveyMaps(ref, true.lo, true.hi)
+    maps = L.SurveyMaps(ref, true.lo, true.hi, tied=True)
     shared = np.flatnonzero(records.count.numpy() > 1)
-    _, precision = L.fit_shared(records, shared[:6000], maps, 60, 2000, components=4, rounds=3)  # fmt: skip
+    people, precision = L.fit_shared(records, shared[:6000], maps, 60, 2000, components=4, rounds=3)  # fmt: skip
+    free = maps.free
+    maps, _ = L.on_references(records, torch.as_tensor(shared[:6000]), maps, people)
+    assert not maps.beta()[torch.as_tensor(ref)].any()
+    precision = precision[maps.free[free]][:, maps.free[free]]
     at = torch.tensor([[-0.3, -0.4, 0.2, 0, 0], [0.7, 1.2, 0.4, 0, 0], [0.2, 0.4, -0.4, 0, 0]])  # fmt: skip
     for c in range(4):
         with torch.no_grad():
@@ -146,3 +151,13 @@ def test_bits_of_gaussians():
     want = (math.log(2) + 0.5 * (0.25 + 1.0) - 0.5) / math.log(2)
     assert abs(L.bits(one(1.0, 0.5), one(0.0, 1.0)).item() - want) < 1e-4
     assert L.bits(one(0.0, 1.0), one(0.0, 1.0)).item() == 0
+
+
+def test_a_copied_value_shares_the_vote_of_its_source():
+    star = np.array([0, 0, 0, 1, 1, 2, 2])
+    cat = np.array([0, 1, 2, 0, 1, 0, 1])  # 0 is a compilation
+    y = np.full((7, L.D), np.nan)
+    y[:, L.FE_H] = [-1.0, -1.0, -1.1, 0.2, 0.3, 0.5, 0.5]
+    y[:, 0] = [0.1, 0.1, 0.1, 0.0, 0.0, 0.4, 0.6]  # the last pair differs in Teff
+    vote = votes(star, cat, y, np.array([5, 6, 7]), np.array([True, False, False]))
+    assert vote.tolist() == [6, 6, 7, 5, 6, 5, 6]

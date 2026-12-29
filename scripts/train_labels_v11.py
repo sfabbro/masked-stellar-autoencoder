@@ -100,11 +100,11 @@ def collect(a, cfg, out: Path):
     row[there & ~np.where(role[row] == TRAIN, fit, dev)] = -1
     on = fit[star]
     n_cat = len(d["names"])
-    both = sensus_records.shared(star[on], d["cat"][on], d["group"], n_cat, cfg["enough"])  # fmt: skip
+    both = sensus_records.shared(star[on], d["cat"][on], np.int64(d["vote"][on]), n_cat, cfg["enough"])  # fmt: skip
     extra = both[row[both] < 0]
     row[extra] = len(dr3) + np.arange(len(extra))
     keep = row[star] >= 0
-    for k in ("cat", "y", "e", "floor"):
+    for k in ("cat", "vote", "y", "e", "floor"):
         d[k] = d[k][keep]
     star = row[star][keep]
     n = np.bincount(d["cat"][star < len(dr3)], minlength=n_cat)
@@ -138,12 +138,15 @@ def load_records(out: Path):
 
 def records_of(d, device, keep=None) -> L.Records:
     k = np.ones(len(d["star"]), bool) if keep is None else keep
-    return L.Records(d["star"][k], d["cat"][k], d["group"][d["cat"][k]], d["y"][k],
-                     d["e"][k], d["floor"][k], int(d["n_stars"]), device)  # fmt: skip
+    return L.Records(d["star"][k], d["cat"][k], d["vote"][k], d["y"][k], d["e"][k],
+                     d["floor"][k], int(d["n_stars"]), device)  # fmt: skip
 
 
-def new_maps(d, mapped: bool) -> L.SurveyMaps:
-    return L.SurveyMaps(d["reference"], d["lo"], d["hi"], mapped)
+def new_maps(d, mapped: bool, tied=False) -> L.SurveyMaps:
+    published = np.zeros(d["reference"].shape, bool)
+    for k in range(L.D):
+        published[np.unique(d["cat"][np.isfinite(d["y"][:, k])]), k] = True
+    return L.SurveyMaps(d["reference"], d["lo"], d["hi"], mapped, published, tied)
 
 
 # ---------------------------------------------------------------- first maps
@@ -160,10 +163,15 @@ def fit_maps(a, cfg, out: Path):
             continue
         records = records or records_of(d, a.device)
         log(f"first maps: {name}")
-        maps = new_maps(d, name == "mapped").to(a.device)
+        mapped = name == "mapped"
+        maps = new_maps(d, mapped, tied=mapped).to(a.device)
         people, precision = L.fit_shared(records, d["shared"], maps, log=log, **cfg["shared"])  # fmt: skip
-        if precision is not None:
-            torch.save(precision, out / "maps" / "precision.pt")
+        if mapped:
+            free = maps.free
+            stars = torch.as_tensor(d["shared"], device=a.device)
+            maps, people = L.on_references(records, stars, maps, people)
+            on = maps.free[free]
+            torch.save(precision[on][:, on], out / "maps" / "precision.pt")
         state = dict(maps=maps.state_dict())
         state["people"] = dict(weight=people.weight, mean=people.mean, cov=people.cov)
         torch.save(state, path)
@@ -229,33 +237,40 @@ def give(out: Path, to: Path):
 def check_maps(a, d, out: Path, role) -> list[dict]:
     """The held-out stars of each label's references, predicted from their other
     catalogues, with the maps and without."""
-    rows = []
-    first = {mapped: first_maps(a, d, out, mapped) for mapped in (True, False)}
     n = len(role)
     held = (d["star"] < n) & (role[np.minimum(d["star"], n - 1)] != TRAIN)
+    return [r for mapped in (True, False)
+            for r in predict_references(d, held, *first_maps(a, d, out, mapped), mapped, a.device)]  # fmt: skip
+
+
+def predict_references(d, on, maps, people, mapped, device, seed=0) -> list[dict]:
+    """Error of the values that the other catalogues give for the reference stars, for
+    the records ``on``. Copies of the reference's value are left out."""
+    rows = []
     for k, label in enumerate(L.LABELS):
         is_ref = d["reference"][d["cat"], k]
-        ref = held & is_ref & np.isfinite(d["y"][:, k])
+        ref = np.flatnonzero(on & is_ref & np.isfinite(d["y"][:, k]))
         stars, at = np.unique(d["star"][ref], return_index=True)
-        want = d["y"][ref][at, k]
-        others = held & ~is_ref
-        on = np.isin(stars, d["star"][others & np.isfinite(d["y"][:, k])])
-        stars, want = stars[on], want[on]
+        want = d["y"][ref[at], k]
+        same = np.full(int(d["n_stars"]), -1)
+        same[stars] = d["vote"][ref[at]]
+        others = on & ~is_ref & (d["vote"] != same[d["star"]])
+        there = np.isin(stars, d["star"][others & np.isfinite(d["y"][:, k])])
+        stars, want = stars[there], want[there]
         if len(stars) < 5:
             continue
-        rec = records_of(d, a.device, others)
-        for mapped in first:
-            maps, people = first[mapped]
-            got = []
-            for part in torch.as_tensor(stars, device=a.device).split(20_000):
-                b = rec.draw(part, torch.Generator(a.device).manual_seed(0))
-                prior = people(len(part))
-                lp, mean, cov = L.star_loglik(prior, b, maps, 2)
-                logw = torch.log_softmax(prior[0] + lp.sum(-1), 1)
-                got.append(L.moments((logw, mean, cov))[0][:, k].cpu().numpy())
-            miss = (np.concatenate(got) - want) * L.UNIT[k]
-            rows.append(dict(label=label, maps=mapped, n=len(miss),
-                             bias=float(np.median(miss)), error=float(typical_error(miss))))  # fmt: skip
+        got = L.posterior(records_of(d, device, others), stars, maps, people)
+        miss = (got[:, k].cpu().numpy() - want) * L.UNIT[k]
+        x = L.posterior(records_of(d, device, on), stars, maps, people).cpu().numpy()
+        t, g, m = (x[:, i] * L.UNIT[i] + L.CENTRE[i] for i in range(3))
+        cells = {"all": g > -9, "giants": g < L.GIANT, "[Fe/H] < -1.5": m < -1.5,
+                 "dwarfs < 5300 K": (g > 4) & (t < 5300),
+                 "dwarfs 5300-6000 K": (g > 4) & (t >= 5300) & (t < 6000),
+                 "dwarfs > 6000 K": (g > 4) & (t >= 6000)}  # fmt: skip
+        for cell, use in cells.items():
+            if use.sum() >= 10:
+                rows.append(dict(label=label, maps=mapped, cell=cell, n=int(use.sum()),
+                                 bias=float(np.median(miss[use])), error=float(typical_error(miss[use]))))  # fmt: skip
     return rows
 
 
@@ -478,7 +493,7 @@ def train_arm(a, cfg, d, records, sky: Sky, out: Path, arm: str):
         if step % every == 0 or step == steps:
             held = np.mean([held_out(net, maps, records, sky, choose, light)
                             for light in LIGHTS])  # fmt: skip
-            history.append((step, float(value.detach()), held, float(maps.moved())))
+            history.append((step, float(value.detach()), held, float(maps.moved().detach())))
             speed = (step - step0) * t["batch"] / (time.time() - began)
             log(f"  step {step}/{steps}: log likelihood per star {history[-1][1]:.3f},"
                 f" held out {held:.3f}, maps moved {history[-1][3]:.0f}, {speed:.0f} stars/s")  # fmt: skip
@@ -747,8 +762,8 @@ def report(m, d, out: Path):
     out_ = ["# v11 on the labels of all surveys", ""]
     out_ += [f"{len(d['names'])} catalogues, {len(d['star'])} records, {len(d['shared'])} shared stars.", ""]  # fmt: skip
     out_ += ["## The first maps", "", "Held-out stars of the reference catalogues, predicted from their other catalogues.", ""]  # fmt: skip
-    out_ += table(["label", "maps", "stars", "bias", "typical error"],
-                  [(NAMES[r["label"]], "yes" if r["maps"] else "no", r["n"],
+    out_ += table(["label", "stars of", "maps", "stars", "bias", "typical error"],
+                  [(NAMES[r["label"]], r["cell"], "yes" if r["maps"] else "no", r["n"],
                     num(r["label"], r["bias"]), num(r["label"], r["error"])) for r in m["maps"]])  # fmt: skip
     out_ += ["## All published values of a star together", "", "Mean log likelihood per held-out star (higher is better).", ""]  # fmt: skip
     out_ += table(["arm", "light", "stars", "log likelihood", "95 %"],

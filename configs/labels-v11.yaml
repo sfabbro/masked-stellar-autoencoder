@@ -139,6 +139,10 @@ same_data:
 - [lamost-dr12v2-mrs-lasp, lamost_mrs_kepler]
 - [pastel_literature, literature_highres_compilation]
 
+# These list values of other papers. A value that another catalogue also has for the star
+# is a copy, and shares its vote.
+compilations: [pastel_2020, soubiran2022_pastel, jinabase_2021, saga_mw]
+
 # Published ranges that the maps can describe; a row outside in Teff or log g is left out.
 range:
   teff: [3000, 12000]
