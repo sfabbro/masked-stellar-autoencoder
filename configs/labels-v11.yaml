@@ -141,7 +141,15 @@ same_data:
 
 # These list values of other papers. A value that another catalogue also has for the star
 # is a copy, and shares its vote.
-compilations: [pastel_2020, soubiran2022_pastel, jinabase_2021, saga_mw]
+compilations:
+- pastel_2020
+- soubiran2022_pastel
+- jinabase_2021
+- saga_mw
+- saga_dwarfs
+- yoon2016_cemp
+- yong2013_literature
+- perdigon2021_ambre
 
 # Published ranges that the maps can describe; a row outside in Teff or log g is left out.
 range:

@@ -181,21 +181,21 @@ def _groups(names, registry, same) -> np.ndarray:
 
 
 def votes(star, cat, y, group, compilation) -> np.ndarray:
-    """The group of each record. A record of a ``compilation`` (flag per catalogue) that
-    repeats the [Fe/H] of another catalogue for the star, and its Teff if both have one,
-    is a copy: it shares that catalogue's vote."""
+    """The group of each record. A record of a ``compilation`` (flag per catalogue) is a
+    copy if another catalogue has the same [Fe/H] for the star, and the same Teff if both
+    have one, or the same Teff and log g. A copy shares that catalogue's vote."""
     vote = np.asarray(group)[cat].astype(np.int64)
-    at = np.flatnonzero(np.isfinite(y[:, FE_H]))
-    value = np.round(y[at, FE_H].astype(np.float64) * 1e4)
-    copy = np.asarray(compilation)[cat[at]]
-    order = np.lexsort((copy, value, star[at]))
-    at, value, copy = at[order], value[order], copy[order]
-    new = np.ones(len(at), bool)
-    new[1:] = (star[at[1:]] != star[at[:-1]]) | (value[1:] != value[:-1])
-    first = at[np.maximum.accumulate(np.where(new, np.arange(len(at)), 0))]
-    apart = np.abs(y[at, 0] - y[first, 0]) > 1e-3  # 1 K; False without a Teff
-    same = copy & ~np.asarray(compilation)[cat[first]] & ~apart
-    vote[at[same]] = vote[first[same]]
+    copy = np.asarray(compilation)[cat]
+    teff, logg, fe_h = (y[:, k].astype(np.float64) for k in range(3))
+    for value in (np.round(fe_h * 1e4), np.round(teff * 1e3) * 1e6 + np.round(logg * 1e3)):  # fmt: skip
+        at = np.flatnonzero(np.isfinite(value))
+        at = at[np.lexsort((copy[at], value[at], star[at]))]
+        new = np.ones(len(at), bool)
+        new[1:] = (np.diff(star[at]) != 0) | (np.diff(value[at]) != 0)
+        first = at[np.maximum.accumulate(np.where(new, np.arange(len(at)), 0))]
+        apart = np.abs(teff[at] - teff[first]) > 1e-3  # 1 K; False without a Teff
+        same = copy[at] & ~new & ~apart
+        vote[at[same]] = vote[first[same]]
     return vote
 
 

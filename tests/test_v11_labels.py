@@ -154,13 +154,14 @@ def test_bits_of_gaussians():
 
 
 def test_a_copied_value_shares_the_vote_of_its_source():
-    star = np.array([0, 0, 0, 1, 1, 2, 2])
-    cat = np.array([0, 1, 2, 0, 1, 0, 1])  # 0 is a compilation
-    y = np.full((7, L.D), np.nan)
-    y[:, L.FE_H] = [-1.0, -1.0, -1.1, 0.2, 0.3, 0.5, 0.5]
-    y[:, 0] = [0.1, 0.1, 0.1, 0.0, 0.0, 0.4, 0.6]  # the last pair differs in Teff
+    star = np.array([0, 0, 0, 1, 1, 2, 2, 3, 3])
+    cat = np.array([0, 1, 2, 0, 1, 0, 1, 0, 1])  # 0 is a compilation
+    y = np.full((9, L.D), np.nan)
+    y[:, L.FE_H] = [-1.0, -1.0, -1.1, 0.2, 0.3, 0.5, 0.5, -2.0, -2.2]
+    y[:, 0] = [0.1, 0.1, 0.1, 0.0, 0.0, 0.4, 0.6, 0.3, 0.3]  # star 2 differs in Teff
+    y[-2:, 1] = -1.4  # star 3 has the same Teff and log g
     vote = votes(star, cat, y, np.array([5, 6, 7]), np.array([True, False, False]))
-    assert vote.tolist() == [6, 6, 7, 5, 6, 5, 6]
+    assert vote.tolist() == [6, 6, 7, 5, 6, 5, 6, 6, 6]
 
 
 def test_very_precise_values_keep_the_likelihood_finite():
