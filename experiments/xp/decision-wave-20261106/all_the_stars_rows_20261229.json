@@ -1,0 +1,22 @@
+{
+  "run_id": "all_the_stars_rows_20261229",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/all_the_stars_rows_20261229",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/all_the_stars_rows_20261229",
+  "source_commit": "2ddbfb9d57ff1e7ba3e808fd153c2444c5474ea1",
+  "branch": "wip/project-thread-i4xgrw",
+  "command": "python -u scripts/score_all_the_stars.py --workers 4 --rows-of /arc/projects/astroai/msa/runs/pretraining_control_20261224/data/stars.npz --out \"$experiment_output\"",
+  "utc": "2026-12-29T21:12:18.278783+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "hr9190to"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 4,
+    "ram": 32
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "5825f0939c404ce83b4cff60bd2da049f10e61498ffccdcffb05d203e0dfb044"
+}
