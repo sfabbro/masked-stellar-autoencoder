@@ -493,7 +493,9 @@ def train_arm(a, cfg, d, records, sky: Sky, out: Path, arm: str):
         if step % every == 0 or step == steps:
             held = np.mean([held_out(net, maps, records, sky, choose, light)
                             for light in LIGHTS])  # fmt: skip
-            history.append((step, float(value.detach()), held, float(maps.moved().detach())))
+            history.append(
+                (step, float(value.detach()), held, float(maps.moved().detach()))
+            )
             speed = (step - step0) * t["batch"] / (time.time() - began)
             log(f"  step {step}/{steps}: log likelihood per star {history[-1][1]:.3f},"
                 f" held out {held:.3f}, maps moved {history[-1][3]:.0f}, {speed:.0f} stars/s")  # fmt: skip
