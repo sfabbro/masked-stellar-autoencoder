@@ -1,0 +1,24 @@
+{
+  "run_id": "labels_v11_maps_20261229",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/labels_v11_maps_20261229",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/labels_v11_maps_20261229",
+  "source_commit": "8993428532526d9237f358406c33bbbe7d770859",
+  "branch": "wip/project-thread-i4xgrw",
+  "command": "env OMP_NUM_THREADS=8 python -u scripts/train_labels_v11.py --labels configs/labels-v11.yaml --config configs/finetune-multisurvey-20261121-v10.yaml --prepared /arc/projects/astroai/msa/runs/pretraining_control_20261224/data --freeze /arc/projects/astroai/msa/runs/msa_split_v1 --device cpu --workers 8 --out \"$experiment_output\" --stages records,maps",
+  "utc": "2026-12-29T03:45:04.989099+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "t36teazr"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 8,
+    "ram": 40
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {
+    "configs/finetune-multisurvey-20261121-v10.yaml": "7e57eebf11267bebfd9d9777b7f746352f6e1cb0c7806d5311110678ccadc70c"
+  },
+  "payload_sha256": "67be1403c6aeb8036dfab2f39e865cb41649fe973bd4ec1838836bb313e13582"
+}
