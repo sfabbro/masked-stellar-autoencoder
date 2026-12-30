@@ -1,0 +1,22 @@
+{
+  "run_id": "labels_v11_sensus_20261230",
+  "attempt": 2,
+  "output": "/arc/projects/astroai/msa/runs/labels_v11_sensus_20261230",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/labels_v11_sensus_20261230-attempt-2",
+  "source_commit": "f46ede9d7d0c7ff180e27a528d727f662e9102d7",
+  "branch": "wip/project-thread-i4xgrw",
+  "command": "python -u scripts/train_labels_v11.py --labels configs/labels-v11.yaml --freeze /arc/projects/astroai/msa/runs/msa_split_v1 --out \"$experiment_output\" --device cuda --stages train,score --arms frozen,learned",
+  "utc": "2026-12-30T19:58:44.590415+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "nlwb3gza"
+  ],
+  "resources": {
+    "gpu": 1,
+    "cores": 4,
+    "ram": 40
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "dfa04921abaf90ce9c9c922c6b0f260dbf5c7bf34da78b8ecbeee04c9494a754"
+}
