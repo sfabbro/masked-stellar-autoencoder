@@ -1,0 +1,22 @@
+{
+  "run_id": "labels_v11_sensus_20261230",
+  "attempt": 1,
+  "output": "/arc/projects/astroai/msa/runs/labels_v11_sensus_20261230",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/labels_v11_sensus_20261230",
+  "source_commit": "e558bac9091f3d12bd35ad89af14e93585ee9518",
+  "branch": "wip/project-thread-i4xgrw",
+  "command": "env OMP_NUM_THREADS=8 python -u scripts/train_labels_v11.py --labels configs/labels-v11.yaml --freeze /arc/projects/astroai/msa/runs/msa_split_v1 --out \"$experiment_output\" --device cpu --workers 8 --stages records,maps --maps /arc/projects/astroai/msa/runs/labels_v11_maps_20261229 && \"${pixi_run[@]}\" env OMP_NUM_THREADS=1 python -u scripts/prepare_sensus_inputs.py --workers 8 --gaia /arc/projects/hats/gaia/dr4 --xp /arc/projects/hats/gaia/dr4_xp_continuous --out \"$experiment_output\"",
+  "utc": "2026-12-30T18:34:02.213354+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "uacoq2sy"
+  ],
+  "resources": {
+    "gpu": 0,
+    "cores": 8,
+    "ram": 40
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {},
+  "payload_sha256": "bce825114bcc35ab49349ce5879145f24c375a4619f7b53e88f83dc4788cafc5"
+}
