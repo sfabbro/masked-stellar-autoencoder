@@ -1,0 +1,24 @@
+{
+  "run_id": "labels_v11_dr4_20261229",
+  "attempt": 2,
+  "output": "/arc/projects/astroai/msa/runs/labels_v11_dr4_20261229",
+  "source_bundle": "/arc/projects/astroai/msa/launcher/source_bundles/labels_v11_dr4_20261229-attempt-2",
+  "source_commit": "c6610ed64e7ea19a51929ba72c4c47296638fed7",
+  "branch": "wip/project-thread-i4xgrw",
+  "command": "mkdir -p \"$experiment_output\" && cp -r /arc/projects/astroai/msa/runs/labels_v11_maps_20261229/records.npz /arc/projects/astroai/msa/runs/labels_v11_maps_20261229/maps \"$experiment_output/\" && \"${pixi_run[@]}\" python -u scripts/train_labels_v11.py --labels configs/labels-v11.yaml --config configs/finetune-multisurvey-20261121-v10.yaml --prepared /arc/projects/astroai/msa/runs/dr4_inputs_20261229 --freeze /arc/projects/astroai/msa/runs/msa_split_v1 --device cuda --workers 8 --out \"$experiment_output\" --arms frozen",
+  "utc": "2026-12-30T10:48:21.736506+00:00",
+  "status": "accepted",
+  "session_ids": [
+    "qmb1e53p"
+  ],
+  "resources": {
+    "gpu": 1,
+    "cores": 2,
+    "ram": 24
+  },
+  "image": "images.canfar.net/astroai/base:latest",
+  "source_sha256": {
+    "configs/finetune-multisurvey-20261121-v10.yaml": "7e57eebf11267bebfd9d9777b7f746352f6e1cb0c7806d5311110678ccadc70c"
+  },
+  "payload_sha256": "70f524609470d57dcca08909075b96af550b90dc04a4144649402c72ebd5a00b"
+}
