@@ -1,9 +1,9 @@
 #!/usr/bin/env python
 """Train the v11 network on the labels of a sensus release, all surveys at once.
 
-usage: train_labels_v11.py --labels CFG --config CFG --prepared DIR --out DIR
-       [--freeze DIR] [--arms learned,frozen,none] [--device cuda] [--workers N]
-       [--stages records,maps,train,score] [--give DIR]
+usage: train_labels_v11.py --labels CFG --out DIR [--freeze DIR] [--maps DIR]
+       [--arms learned,frozen,none] [--stages records,maps,train,score]
+       [--device cuda] [--workers N]
 
 The network gives each star one joint distribution of Teff, log g, [Fe/H], [alpha/Fe] and
 [C/Fe] on a common scale. Every published value of the star is compared with it through
@@ -21,15 +21,17 @@ the predicted Teff, log g and [Fe/H] with brightness, parallax and dust. The bit
 value are the divergence of the prediction from this guess. They are right if they agree
 with the gain in log2 likelihood of held-out labels, which the report compares.
 
-``--prepared`` is the ``data`` folder of a run of ``pretraining_control.py``: inputs,
-errors, faint donors and the stars' roles. Training stars are in FIT; one half of DEV
-(CHOOSE) picks the best step and sets the small correction of widths and bits, the other
-half (SCORE) is scored. CAL and TEST are not read. The network starts from random weights.
+The stars are all those of the release with a usable label. Training stars are in FIT; one
+half of DEV (CHOOSE) picks the best step and sets the small correction of widths and bits,
+the other half (SCORE) is scored. CAL and TEST are not read. The network starts from
+random weights.
 
-Every output is skipped when it exists: ``records.npz``, ``maps/*.pt``, ``train/*.pt``,
-``preds/*.npz``; ``maps.json``, ``metrics.json`` and ``report.md`` are written each time.
-A run without a GPU can do the records and maps for a later one: ``--give`` hands them to
-the folder of that run, unless it has begun.
+The stages share the folder ``--out``. ``records`` writes the stars (``stars.npz``) and
+their labels (``records.npz``); ``prepare_sensus_inputs.py`` then collects the inputs of
+these stars, which ``train`` needs. Every output is skipped when it exists: these files,
+``maps/*.pt``, ``train/*.pt``, ``preds/*.npz``; ``maps.json``, ``metrics.json`` and
+``report.md`` are written each time. ``--maps`` takes the first maps from an earlier run
+on the same release and catalogues instead of fitting them.
 """
 
 from __future__ import annotations
@@ -46,10 +48,16 @@ from pathlib import Path
 import numpy as np
 import torch
 import yaml
-from pretraining_control import CHOOSE, HIDDEN, SCORE, TRAIN, typical_error
+from pretraining_control import CHOOSE, HIDDEN, SCORE, TRAIN, save, typical_error
 
 from masked_stellar_autoencoder.data import sensus, sensus_records
-from masked_stellar_autoencoder.data.msa_split import FREEZE, PARTITIONS, MsaSplit
+from masked_stellar_autoencoder.data.msa_split import (
+    FREEZE,
+    PARTITIONS,
+    MsaSplit,
+    salt64,
+    unit,
+)
 from masked_stellar_autoencoder.training.degrade import Columns, FaintDonors
 from masked_stellar_autoencoder.v11 import labels as L
 from masked_stellar_autoencoder.v11.config import ModelConfig
@@ -70,6 +78,7 @@ PLACES = {  # Teff, log g, [Fe/H], [alpha/Fe], [C/Fe]
     "Sun": (5770, 4.44, 0.0, 0.0, 0.0),
     "metal-poor giant": (4900, 2.0, -2.0, 0.3, -0.2),
 }
+HALVES = salt64(b"pretraining-control")  # CHOOSE and SCORE, as in the earlier runs
 T0 = time.time()
 
 
@@ -80,9 +89,25 @@ def log(*a):
 # ---------------------------------------------------------------- records
 
 
+def roles(release, split: MsaSplit, ids) -> np.ndarray:
+    """TRAIN for the stars of FIT, CHOOSE or SCORE for the halves of DEV, else -1. A pair
+    or a cluster is in one half; the halves are drawn by DR3 id where a star has one."""
+    part = release.partition(split, ids)
+    dr4, dr3 = release.dr3_pairs()
+    order = np.argsort(dr4, kind="stable")
+    at = order[np.searchsorted(dr4, ids, sorter=order).clip(max=len(dr4) - 1)]
+    known = np.where(dr4[at] == ids, dr3[at], ids)
+    group = split.group_id(known)
+    key = np.where(group >= 0, group, known)
+    half = np.where(unit(key, HALVES) < 0.5, CHOOSE, SCORE)
+    dev = part == PARTITIONS.index("DEV")
+    return np.where(part == PARTITIONS.index("FIT"), TRAIN, np.where(dev, half, -1)).astype("i1")  # fmt: skip
+
+
 def collect(a, cfg, out: Path):
-    """``records.npz``: the records of the prepared stars (star = their row), and of
-    further FIT stars that catalogues share (rows after them)."""
+    """``stars.npz``: the labelled stars of FIT and DEV, sorted by Gaia DR4 id, and their
+    roles. ``records.npz``: their records (``star`` is the row), and the stars of FIT that
+    catalogues share."""
     path = out / "records.npz"
     if path.exists():
         return
@@ -91,44 +116,21 @@ def collect(a, cfg, out: Path):
     log("reading", release.path)
     d = sensus_records.read(release, cfg, a.workers, log)
     ids, star = np.unique(d.pop("source_id"), return_inverse=True)
-    part = release.partition(split, ids)
-    with np.load(a.prepared / "stars.npz") as z:
-        dr3, role = z["source_id"], z["role"]
-    row = match(ids, dr3, *release.dr3_pairs())
-    fit, dev = (part == PARTITIONS.index(p) for p in ("FIT", "DEV"))
-    there = row >= 0
-    row[there & ~np.where(role[row] == TRAIN, fit, dev)] = -1
-    on = fit[star]
-    n_cat = len(d["names"])
-    both = sensus_records.shared(star[on], d["cat"][on], np.int64(d["vote"][on]), n_cat, cfg["enough"])  # fmt: skip
-    extra = both[row[both] < 0]
-    row[extra] = len(dr3) + np.arange(len(extra))
+    role = roles(release, split, ids)
+    row = np.where(role >= 0, np.cumsum(role >= 0) - 1, -1)
     keep = row[star] >= 0
     for k in ("cat", "vote", "y", "e", "floor"):
         d[k] = d[k][keep]
-    star = row[star][keep]
-    n = np.bincount(d["cat"][star < len(dr3)], minlength=n_cat)
-    log(f"{len(star)} records of {len(np.unique(star[star < len(dr3)]))} prepared stars;"
-        f" {len(both)} shared stars, {len(extra)} of them not prepared")  # fmt: skip
-    tmp = path.with_name("records.tmp.npz")
-    np.savez(tmp, star=star, shared=row[both], n_stars=len(dr3) + len(extra), n_records=n, **d)  # fmt: skip
-    os.replace(tmp, path)
-
-
-def match(ids, dr3, dr4_pair, dr3_pair) -> np.ndarray:
-    """The row in ``dr3`` of each DR4 id, through the release's pairs; -1 without one."""
-    order = np.argsort(dr3)
-    at = np.minimum(np.searchsorted(dr3[order], dr3_pair), len(dr3) - 1)
-    good = dr3[order][at] == dr3_pair
-    to = order[at[good]]
-    i = np.minimum(np.searchsorted(ids, dr4_pair[good]), len(ids) - 1)
-    ok = ids[i] == dr4_pair[good]
-    i, to = i[ok], to[ok]
-    # one DR4 source per DR3 star, and the reverse
-    _, first = np.unique(to, return_index=True)
-    row = np.full(len(ids), -1)
-    row[i[first]] = to[first]
-    return row
+    star = row[star][keep].astype(np.int32)
+    ids, role = ids[role >= 0], role[role >= 0]
+    n_cat = len(d["names"])
+    fit = role[star] == TRAIN
+    both = sensus_records.shared(star[fit], d["cat"][fit], np.int64(d["vote"][fit]), n_cat, cfg["enough"])  # fmt: skip
+    log(f"{len(star)} records of {len(ids)} stars, {(role == TRAIN).sum()} of them for"
+        f" training; {len(both)} shared stars")  # fmt: skip
+    save(out / "stars.npz", source_id=ids, role=role)
+    n = np.bincount(d["cat"], minlength=n_cat)
+    save(path, star=star, shared=both, n_stars=len(ids), n_records=n, **d)
 
 
 def load_records(out: Path):
@@ -154,6 +156,8 @@ def new_maps(d, mapped: bool, tied=False) -> L.SurveyMaps:
 
 def fit_maps(a, cfg, out: Path):
     """``maps/{mapped,none}.pt``: maps (or only noise) from the shared stars."""
+    if a.maps and not (out / "maps").exists():
+        take_maps(a.maps, out)
     d = load_records(out)
     (out / "maps").mkdir(exist_ok=True)
     records = None
@@ -219,26 +223,22 @@ def offset(maps, c: int, place) -> list[float]:
     return ((y - x) * x.new_tensor(L.UNIT)).tolist()
 
 
-def give(out: Path, to: Path):
-    """Copy the records and maps to a run that has not begun, all at once."""
-    if to.exists():
-        log(f"{to} exists, so its run has begun; nothing copied")
-        return
-    part = to.with_name(to.name + ".part")
-    shutil.rmtree(part, ignore_errors=True)
-    part.mkdir(parents=True)
-    shutil.copy(out / "records.npz", part)
-    shutil.copytree(out / "maps", part / "maps")
-    os.rename(part, to)  # fails if the run has begun meanwhile
-    log("records and maps are in", to)
+def take_maps(run: Path, out: Path):
+    """Copy the first maps of an earlier run, if its catalogues are the same."""
+    with np.load(run / "records.npz") as old, np.load(out / "records.npz") as new:
+        for k in ("names", "reference", "lo", "hi"):
+            if not np.array_equal(old[k], new[k]):
+                raise ValueError(f"{run}: its maps are for other catalogues ({k})")
+    shutil.copytree(run / "maps", out / "maps.part", dirs_exist_ok=True)
+    os.rename(out / "maps.part", out / "maps")
+    log("first maps from", run)
 
 
 @torch.no_grad()
 def check_maps(a, d, out: Path, role) -> list[dict]:
     """The held-out stars of each label's references, predicted from their other
     catalogues, with the maps and without."""
-    n = len(role)
-    held = (d["star"] < n) & (role[np.minimum(d["star"], n - 1)] != TRAIN)
+    held = role[d["star"]] != TRAIN
     return [r for mapped in (True, False)
             for r in predict_references(d, held, *first_maps(a, d, out, mapped), mapped, a.device)]  # fmt: skip
 
@@ -278,29 +278,27 @@ def predict_references(d, on, maps, people, mapped, device, seed=0) -> list[dict
 
 
 def band_of(column: str) -> str:
-    """The v11 band of a column of the prepared table."""
-    fixed = dict(W1="catwise_w1", W2="catwise_w2", G="gaia_g", BP="gaia_bp",
-                 RP="gaia_rp", J="tmass_j", H="tmass_h", KS="tmass_ks",
-                 PARALLAX="parallax", EBV="sfd_ebv", pmra="pmra", pmdec="pmdec")  # fmt: skip
+    """The v11 band of an input column; survey magnitudes have the name of their band."""
+    fixed = dict(G="gaia_g", BP="gaia_bp", RP="gaia_rp", PARALLAX="parallax", EBV="sfd_ebv")  # fmt: skip
     if column in fixed:
         return fixed[column]
-    head, tail = column.split("_")
-    if head in ("bp", "rp"):
-        return f"xp_{head}_{int(tail) - 1:02d}"
-    return f"{dict(SMSS='skymapper', SDSS='sdss', PS1='ps1')[tail]}_{head.lower()}"
+    head, _, tail = column.partition("_")
+    return f"xp_{head}_{int(tail) - 1:02d}" if head in ("bp", "rp") else column
 
 
 class Sky:
-    """Inputs of the prepared stars, for the network and for the guesses."""
+    """Inputs of the stars, for the network and for the guesses. The arrays stay in the
+    memory of the host; ``draw`` brings the stars of a batch to the device."""
 
-    def __init__(self, a, feature_cols):
+    def __init__(self, a):
         self.device = torch.device(a.device)
-        self.columns = c = Columns(feature_cols)
-        self.x = torch.from_numpy(np.load(a.prepared / "x.npy")).to(self.device)
-        self.e = torch.from_numpy(np.load(a.prepared / "e.npy")).to(self.device)
-        with np.load(a.prepared / "stars.npz") as z:
-            self.stars = {k: z[k] for k in ("source_id", "role", "y", "e_y")}
-        with np.load(a.prepared / "donors.npz") as z:
+        names = json.loads((a.out / "columns.json").read_text())
+        self.columns = c = Columns(names)
+        self.x = torch.from_numpy(np.load(a.out / "x.npy"))
+        self.e = torch.from_numpy(np.load(a.out / "e.npy"))
+        with np.load(a.out / "stars.npz") as z:
+            self.stars = {k: z[k] for k in ("source_id", "role")}
+        with np.load(a.out / "donors.npz") as z:
             chol = {b: z[b] for b in c.xp}
             self.donors = FaintDonors(z["x"], z["e"], chol, c, a.device)
         self.registry = load_registry()
@@ -315,7 +313,7 @@ class Sky:
     def scaler(self, rows, most=200_000):
         """Median and robust width per band."""
         rows = rows[:: max(1, len(rows) // most)]
-        x = self.x[torch.as_tensor(rows, device=self.device)][:, self.use].cpu().numpy()
+        x = self.x[torch.as_tensor(rows)][:, self.use].numpy()
         q = np.nan_to_num(np.nanpercentile(x, (15.9, 50, 84.1), axis=0))
         center = np.zeros(len(self.registry), "f4")
         scale = np.ones(len(self.registry), "f4")
@@ -324,8 +322,9 @@ class Sky:
         return center, scale
 
     def draw(self, rows, faint=0.0, hide_xp=0.0, generator=None):
-        """Table inputs and errors of ``rows``, some made fainter, some without XP."""
-        x, e = self.x[rows], self.e[rows]
+        """Inputs and errors of ``rows``, some made fainter, some without XP."""
+        rows = rows.cpu()
+        x, e = (v[rows].to(self.device) for v in (self.x, self.e))
 
         def some(p):
             u = torch.rand(len(x), device=self.device, generator=generator)
@@ -437,7 +436,9 @@ def train_arm(a, cfg, d, records, sky: Sky, out: Path, arm: str):
     count = records.count[: len(sky.x)].cpu().numpy()
     role = sky.stars["role"]
     train = np.flatnonzero((role == TRAIN) & (count > 0))
-    choose = torch.as_tensor(np.flatnonzero((role == CHOOSE) & (count > 0)), device=sky.device)  # fmt: skip
+    choose = np.flatnonzero((role == CHOOSE) & (count > 0))
+    choose = np.random.default_rng(a.seed).permutation(choose)[: t["held"]]
+    choose = torch.as_tensor(np.sort(choose), device=sky.device)
     maps = arm_maps(a, cfg, d, out, arm)
     net = Labeller(sky.registry, cfg).to(sky.device)
     net.encoder.set_scaler(*sky.scaler(train))
@@ -617,9 +618,9 @@ def boot(x, group, n=300, seed=0):
     return np.percentile(total[pick].sum(1) / count[pick].sum(1), (2.5, 97.5)).tolist()
 
 
-def score(a, cfg, d, out: Path, role, old):
+def score(a, cfg, d, out: Path, role):
     """``metrics.json`` from the predictions of every arm."""
-    m = dict(maps=check_maps(a, d, out, role), overall=[], references=[], old=[],
+    m = dict(maps=check_maps(a, d, out, role), overall=[], references=[],
              catalogues=[], bits=[], claimed=[], correction=[], moved=[], training=[])  # fmt: skip
     records = records_of(d, "cpu")
     for path in sorted((out / "preds").glob("*.npz"), key=lambda p: ARMS.index(p.stem)):
@@ -635,7 +636,7 @@ def score(a, cfg, d, out: Path, role, old):
             m["moved"] += moved_table(local, d, out, maps, arm)
         with np.load(path) as z:
             for light in LIGHTS:
-                score_light(m, z, arm, light, d, maps, records, role, old)
+                score_light(m, z, arm, light, d, maps, records, role)
     (out / "metrics.json").write_text(json.dumps(m, indent=1))
     return m
 
@@ -657,7 +658,7 @@ def moved_table(a, d, out, maps, arm):
 
 
 @torch.no_grad()
-def score_light(m, z, arm, light, d, maps, records, role, old):
+def score_light(m, z, arm, light, d, maps, records, role):
     rows = z["rows"]
 
     def mixture(name):
@@ -681,20 +682,6 @@ def score_light(m, z, arm, light, d, maps, records, role, old):
     total = in_parts(together, len(n)).numpy()
     m["overall"].append(dict(head, n=len(n), loglik=float(total.mean()), ci=boot(total, n)))  # fmt: skip
 
-    # the labels that taught the earlier networks
-    y_old = old["y"][rows]
-    g = old["g"][rows]
-    for k, label in enumerate(("teff", "logg", "fe_h")):
-        miss = mu[:, k] * L.UNIT[k] + L.CENTRE[k] - y_old[:, k]
-        cells = {"all": np.ones(len(g), bool), "G < 13.5": g < 13.5,
-                 "G 13.5-15": (g >= 13.5) & (g < 15), "G 15-16": (g >= 15) & (g < 16),
-                 "G > 16": g >= 16, "[Fe/H] < -2": y_old[:, 2] < -2}  # fmt: skip
-        for cell, on in cells.items():
-            on = on & scored & np.isfinite(miss)
-            if on.sum() >= 30:
-                m["old"].append(dict(head, label=label, cell=cell, n=int(on.sum()),
-                                     error=float(typical_error(miss[on])), bias=float(np.median(miss[on]))))  # fmt: skip
-
     f = flat(d, rows)
     cat = torch.from_numpy(f["cat"])
     e = torch.from_numpy(f["e"]).double()
@@ -717,8 +704,10 @@ def score_light(m, z, arm, light, d, maps, records, role, old):
         ref = seen & is_score & d["reference"][f["cat"], k]
         miss = (mu[f["at"], k] - f["y"][:, k]) * L.UNIT[k]
         fe_h = f["y"][:, k] * L.UNIT[k] + L.CENTRE[k] if label == "fe_h" else mu[f["at"], 2] + L.CENTRE[2]  # fmt: skip
+        g = z[f"{light}/g"][f["at"]]
         cells = {"all": ref, "[Fe/H] < -2": ref & (fe_h < -2),
-                 "[Fe/H] -2 to -1": ref & (fe_h >= -2) & (fe_h < -1)}  # fmt: skip
+                 "[Fe/H] -2 to -1": ref & (fe_h >= -2) & (fe_h < -1), "G < 14": ref & (g < 14),
+                 "G 14-16": ref & (g >= 14) & (g < 16), "G > 16": ref & (g >= 16)}  # fmt: skip
         for cell, on in cells.items():
             if on.sum() >= 15:
                 m["references"].append(dict(
@@ -796,13 +785,11 @@ def report(m, d, out: Path):
     out_ += table(["arm", "light", "stars", "log likelihood", "95 %"],
                   [(r["arm"], r["light"], r["n"], f"{r['loglik']:.3f}",
                     f"{r['ci'][0]:.3f} to {r['ci'][1]:.3f}") for r in m["overall"]])  # fmt: skip
-    for key, title in (("references", "Against the reference catalogues"),
-                       ("old", "Against the labels of the earlier networks")):  # fmt: skip
-        out_ += [f"## {title}", ""]
-        rows = [r for r in m[key] if r["light"] != "made fainter"]
-        out_ += table(["arm", "light", "label", "stars of", "stars", "bias", "typical error"],
-                      [(r["arm"], r["light"], NAMES[r["label"]], r["cell"], r["n"],
-                        num(r["label"], r["bias"]), num(r["label"], r["error"])) for r in rows])  # fmt: skip
+    out_ += ["## Against the reference catalogues", ""]
+    rows = [r for r in m["references"] if r["light"] != "made fainter"]
+    out_ += table(["arm", "light", "label", "stars of", "stars", "bias", "typical error"],
+                  [(r["arm"], r["light"], NAMES[r["label"]], r["cell"], r["n"],
+                    num(r["label"], r["bias"]), num(r["label"], r["error"])) for r in rows])  # fmt: skip
     out_ += ["## Bits of information, corrected", ""]
     out_ += table(["arm", "light", "label", "stars", "labels", "claimed", "real", "95 %"],
                   [(r["arm"], r["light"], NAMES[r["label"]], r["kind"], r["n"], f"{r['claimed']:.2f}",
@@ -818,20 +805,29 @@ def report(m, d, out: Path):
     (out / "report.md").write_text("\n".join(out_))
 
 
+def held_stars(d, role, most: int, seed=0) -> np.ndarray:
+    """The held-out stars to score: all of the reference catalogues, and others drawn at
+    random until there are ``most``."""
+    rows = np.flatnonzero((role != TRAIN) & (np.bincount(d["star"], minlength=len(role)) > 0))  # fmt: skip
+    if len(rows) <= most:
+        return rows
+    ours = np.isin(rows, d["star"][d["reference"].any(1)[d["cat"]]])
+    others = np.random.default_rng(seed).permutation(rows[~ours])
+    return np.sort(np.concatenate([rows[ours], others[: max(most - ours.sum(), 0)]]))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--labels", type=Path, required=True, help="configs/labels-v11.yaml")
-    p.add_argument("--config", type=Path, required=True, help="has data.feature_cols")
-    p.add_argument("--prepared", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--freeze", type=Path, default=FREEZE)
     p.add_argument("--releases", type=Path, default=sensus.RELEASES)
+    p.add_argument("--maps", type=Path, help="an earlier run whose first maps to take")
     p.add_argument("--arms", default=",".join(ARMS))
     p.add_argument("--stages", default="records,maps,train,score")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--give", type=Path, help="folder of a run that waits for the maps")
     a = p.parse_args()
     a.arms, a.stages = a.arms.split(","), a.stages.split(",")
     if bad := set(a.arms) - set(ARMS):
@@ -840,27 +836,24 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     if "records" in a.stages:
         collect(a, cfg, a.out)
+    if a.stages == ["records"]:
+        return
     if "maps" in a.stages:
         fit_maps(a, cfg, a.out)
     d = load_records(a.out)
-    with np.load(a.prepared / "stars.npz") as z:
-        role, y = z["role"], z["y"]
+    with np.load(a.out / "stars.npz") as z:
+        role = z["role"]
     if "maps" in a.stages:
         for r in describe_maps(a, d, a.out, role):
             log("held-out references:", r)
-        if a.give:
-            give(a.out, a.give)
-    cols = yaml.safe_load(a.config.read_text())["data"]["feature_cols"]
     if "train" in a.stages:
-        sky, records = Sky(a, cols), records_of(d, a.device)
-        rows = np.flatnonzero((role != TRAIN) & (records.count[: len(role)].cpu().numpy() > 0))  # fmt: skip
+        sky, records = Sky(a), records_of(d, a.device)
+        rows = held_stars(d, role, cfg["train"]["score"])
         for arm in a.arms:
             train_arm(a, cfg, d, records, sky, a.out, arm)
             predict(a, cfg, d, sky, a.out, arm, rows)
     if "score" in a.stages:
-        g = np.load(a.prepared / "x.npy", mmap_mode="r")[:, cols.index("G")]
-        m = score(a, cfg, d, a.out, role, dict(y=y, g=np.array(g)))
-        report(m, d, a.out)
+        report(score(a, cfg, d, a.out, role), d, a.out)
         log("wrote", a.out / "report.md")
 
 

@@ -1868,82 +1868,41 @@ STEPS["abundance-signal"] = dict(
     files=[MS_V10[1]],
 )
 
-# The v11 network on the labels of all usable sensus catalogues at once, with a learned
-# map from the common scale to each of them (scripts/train_labels_v11.py). Three arms:
-# maps that training may move, the same maps fixed, and no maps. One GPU slice; reads
-# the release and the prepared arrays of the pretraining control.
-STEPS["labels-v11"] = dict(
-    run_id="labels_v11_20261228",
+# The v11 network on the labels of all usable sensus catalogues at once, with a map from
+# the common scale to each of them (scripts/train_labels_v11.py). First its data, without
+# a GPU: all stars of the release with a usable label, their labels, and their inputs from
+# the Gaia DR4 trees. The first maps come from an earlier run on the same release.
+_LABELS = (
+    "scripts/train_labels_v11.py --labels configs/labels-v11.yaml"
+    f' --freeze {ROOT}msa_split_v1 --out "$experiment_output"'
+)
+STEPS["labels-v11-data"] = dict(
+    run_id="labels_v11_sensus_20261230",
+    gpu=0,
+    ram=40,  # 84 million rows of labels
+    cpu=8,
+    command=' && "${pixi_run[@]}" '.join(
+        [
+            f"env OMP_NUM_THREADS=8 python -u {_LABELS} --device cpu --workers 8"
+            f" --stages records,maps --maps {ROOT}labels_v11_maps_20261229",
+            "env OMP_NUM_THREADS=1 python -u scripts/prepare_sensus_inputs.py --workers 8"
+            " --gaia /arc/projects/hats/gaia/dr4"
+            " --xp /arc/projects/hats/gaia/dr4_xp_continuous"
+            ' --out "$experiment_output"',
+        ]
+    ),
+    files=[],
+)
+# The training on them, in the same folder: maps that stay as they are, then maps that
+# the training may move.
+STEPS["labels-v11-train"] = dict(
+    run_id=STEPS["labels-v11-data"]["run_id"],
     gpu=1,
-    ram=48,  # 84 million rows of labels, and 5 GB of inputs
-    cpu=8,
-    command=(
-        "python -u scripts/train_labels_v11.py --labels configs/labels-v11.yaml"
-        f" --config {MS_V10[1]}"
-        f" --prepared {ROOT}pretraining_control_20261224/data"
-        f" --freeze {ROOT}msa_split_v1"
-        ' --device cuda --workers 8 --out "$experiment_output"'
-    ),
-    files=[MS_V10[1]],
+    ram=40,  # the inputs of all stars stay in the memory of the host
+    cpu=4,
+    command=f"python -u {_LABELS} --device cuda --stages train,score --arms frozen,learned",
+    files=[],
 )
-# Its records and first maps, made without a GPU while it waits for one.
-STEPS["labels-v11-start"] = dict(
-    run_id="labels_v11_start_20261228",
-    gpu=0,
-    ram=40,
-    cpu=8,
-    command=(
-        "env OMP_NUM_THREADS=8 "
-        + STEPS["labels-v11"]["command"].replace("--device cuda", "--device cpu")
-        + f" --stages records,maps --give {ROOT}labels_v11_20261228"
-    ),
-    files=[MS_V10[1]],
-)
-# The maps again, with the references as the scale and copied values as one vote. If the
-# step above has not begun, its folder can take the three files of ``maps`` from here.
-STEPS["labels-v11-maps"] = {
-    **STEPS["labels-v11-start"],
-    "run_id": "labels_v11_maps_20261229",
-    "command": STEPS["labels-v11-start"]["command"].split(" --give ")[0],
-}
-# The training on these maps, in the same folder.
-STEPS["labels-v11-train"] = {
-    **STEPS["labels-v11"],
-    "run_id": STEPS["labels-v11-maps"]["run_id"],
-    "cpu": 2,  # all arrays are on the GPU
-}
-
-# Gaia DR4 values for the same stars (reads 2 TB of spectra once, no GPU).
-STEPS["dr4-inputs"] = dict(
-    run_id="dr4_inputs_20261229",
-    gpu=0,
-    ram=40,
-    cpu=8,
-    command=(
-        "env OMP_NUM_THREADS=1 python -u scripts/prepare_dr4_inputs.py --workers 8"
-        f" --prepared {ROOT}pretraining_control_20261224/data --config {MS_V10[1]}"
-        " --gaia /arc/projects/hats/gaia/dr4"
-        " --xp /arc/projects/hats/gaia/dr4_xp_continuous"
-        ' --out "$experiment_output"'
-    ),
-    files=[MS_V10[1]],
-)
-# The training of labels-v11-train on them, with its records and its maps, kept fixed.
-_MAPS = ROOT + STEPS["labels-v11-maps"]["run_id"]
-STEPS["labels-v11-dr4"] = {
-    **STEPS["labels-v11-train"],
-    "run_id": "labels_v11_dr4_20261229",
-    "ram": 24,  # the scoring peaks at 7 GB, and the records are not read again
-    "command": (
-        'mkdir -p "$experiment_output"'
-        f' && cp -r {_MAPS}/records.npz {_MAPS}/maps "$experiment_output/"'
-        ' && "${pixi_run[@]}" '
-        + STEPS["labels-v11"]["command"].replace(
-            "pretraining_control_20261224/data", STEPS["dr4-inputs"]["run_id"]
-        )
-        + " --arms frozen"
-    ),
-}
 
 
 def pushed_head() -> tuple[str, str]:

@@ -175,7 +175,7 @@ learn_from: 20000  # training stars of a catalogue whose map the network may mov
 shared: {steps: 600, batch: 4000, components: 8, rounds: 6}
 model: {}  # v11/config.py: ModelConfig
 train:
-  epochs: 8
+  epochs: 4
   batch: 4096
   lr: 3.0e-4
   warm: 0.05  # share of the steps in which the learning rate rises
@@ -185,3 +185,5 @@ train:
   faint: 0.5  # share of stars made to look like fainter ones
   hide_xp: 0.2  # share of stars without XP coefficients
   checks: 16  # looks at the CHOOSE stars
+  held: 100000  # of them at each look
+  score: 300000  # held-out stars to predict and score

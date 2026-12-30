@@ -22,7 +22,7 @@ import train_labels_v11 as T  # noqa: E402
 from masked_stellar_autoencoder.data import msa_split as M  # noqa: E402
 
 XP = [f"bp_{i}" for i in range(1, 56)]
-COLS = ["W1", "G", "BP", "RP", "G_PS1", *XP, "PARALLAX", "EBV", "J", "pmra", "RA", "DEC"]  # fmt: skip
+COLS = ["catwise_w1", "G", "BP", "RP", "ps1_g", *XP, "PARALLAX", "EBV", "pmra", "RA", "DEC"]  # fmt: skip
 SHARE = dict(survey_a=0.7, survey_b=0.6, irfm=0.05, seismic=0.05, highres=0.08)
 OFFSET = dict(survey_a=(120, 0.15, -0.10, 0.05, 0), survey_b=(-80, -0.1, 0.08, 0, 0.1))
 ERROR = np.array([50, 0.07, 0.05, 0.03, 0.04])
@@ -44,7 +44,7 @@ def made_up(rng, n, faint=False):
     colour = 1 - (y[:, 0] - 5200) / 2500
     sky = rng.uniform(0, 360, n), np.degrees(np.arcsin(rng.uniform(-1, 1, n)))
     mags = np.column_stack([g - 1, g, g + 0.4 * colour, g - 0.6 * colour, g + 0.1])
-    x = np.column_stack([mags, xp, rng.uniform(0.2, 3, n), rng.uniform(0, 0.1, n), g,
+    x = np.column_stack([mags, xp, rng.uniform(0.2, 3, n), rng.uniform(0, 0.1, n),
                          rng.normal(0, 5, n), *sky])  # fmt: skip
     e = np.full_like(x, 0.02)
     e[:, 5:60] = sd
@@ -116,32 +116,20 @@ def write_release(root, dr4, dr3, y, sky, rng):
 
 
 def set_up(tmp, n_fit, n_dev, **train):
-    """The inputs of the script in ``tmp``; returns its arguments and the truth."""
+    """A release and its configuration in ``tmp``; returns the arguments of the script,
+    and the stars' ids, labels and inputs."""
     rng = np.random.default_rng(0)
     ids = np.unique(rng.integers(1 << 50, 1 << 61, 25 * n_dev))
     part = M.hash_partition(ids)
-    fit = ids[part == M.PARTITIONS.index("FIT")][: n_fit + 1000]
-    dev = ids[part == M.PARTITIONS.index("DEV")][:n_dev]
-    dr3 = rng.permutation(np.concatenate([fit, dev]))
+    some = [ids[part == M.PARTITIONS.index(p)][:n] for p, n in (("FIT", n_fit), ("DEV", n_dev), ("TEST", 200))]  # fmt: skip
+    dr3 = rng.permutation(np.concatenate(some))
     n = len(dr3)
     y, x, e, sky = made_up(rng, n)
     dr4 = rng.permutation(n) + 5_853_498_713_190_525_696
-    role = np.where(np.isin(dr3, fit), T.TRAIN, rng.choice([T.CHOOSE, T.SCORE], n))
-    ready = ~np.isin(dr3, fit[n_fit:])  # the others are known to the release only
-    data = tmp / "data"
-    data.mkdir()
-    np.save(data / "x.npy", x[ready])
-    np.save(data / "e.npy", e[ready])
-    np.savez(data / "stars.npz", source_id=dr3[ready], role=role[ready],
-             y=y[ready, :3].astype("f4"), e_y=np.zeros((ready.sum(), 3), "f4"))  # fmt: skip
-    _, dx, de, _ = made_up(rng, 2000, faint=True)
-    chol = np.tile(0.5 * np.eye(55, dtype="f4"), (2000, 1, 1))
-    np.savez(data / "donors.npz", x=dx, e=de, bp=chol)
     pd.DataFrame(dict(source_id=[1], partition=[0], group_id=[0], input_class=[0], reserved_reason=[""])
                  ).to_parquet(tmp / "overrides.parquet")  # fmt: skip
     (tmp / "20260101").mkdir()
     sha = write_release(tmp / "20260101", dr4, dr3, y, sky, rng)
-    (tmp / "cfg.yaml").write_text(yaml.safe_dump(dict(data=dict(feature_cols=COLS))))
     refs = dict(teff=["irfm"], logg=["seismic"], fe_h=["highres"], alpha=["highres"], c_fe=["highres"])  # fmt: skip
     (tmp / "labels.yaml").write_text(yaml.safe_dump(dict(
         release="20260101", lock_sha256=sha, references=refs,
@@ -153,23 +141,66 @@ def set_up(tmp, n_fit, n_dev, **train):
         shared=dict(steps=60, batch=1000, components=2, rounds=2),
         model=dict(d_model=32, n_latents=8, n_layers=1, n_heads=4, cross_attn_layers=[0], latent_dim=32),
         train=dict(dict(epochs=8, batch=256, lr=2e-3, warm=0.2, map_lr=1e-2, weight_decay=0.01, components=2,
-                        faint=0.3, hide_xp=0.2, checks=2), **train),
+                        faint=0.3, hide_xp=0.2, checks=2, held=800, score=2000), **train),
     )))  # fmt: skip
-    args = ["--labels", tmp / "labels.yaml", "--config", tmp / "cfg.yaml", "--prepared", data,
-            "--out", tmp / "out", "--freeze", tmp, "--releases", tmp, "--workers", 2, "--device", "cpu"]  # fmt: skip
-    return [str(a) for a in args], dict(dr3=dr3[ready], y=y[ready])
+    args = ["--labels", tmp / "labels.yaml", "--out", tmp / "out", "--freeze", tmp,
+            "--releases", tmp, "--workers", 2, "--device", "cpu"]  # fmt: skip
+    return [str(a) for a in args], dict(dr4=dr4, dr3=dr3, y=y, x=x, e=e)
+
+
+def script(monkeypatch, *args):
+    monkeypatch.setattr(sys, "argv", ["x", *args])
+    T.main()
 
 
 @pytest.fixture(scope="module")
 def run(tmp_path_factory):
+    """The stages as three jobs do them, with made-up inputs after the first."""
     tmp = tmp_path_factory.mktemp("labels")
-    args, truth = set_up(tmp, 6000, 2500)
-    old, sys.argv = sys.argv, ["x", *args, "--arms", "learned,none"]
-    try:
-        T.main()
-    finally:
-        sys.argv = old
-    return tmp / "out", truth
+    args, sky = set_up(tmp, 6000, 2500)
+    out = tmp / "out"
+    with pytest.MonkeyPatch.context() as m:
+        script(m, *args, "--stages", "records")
+        with np.load(out / "stars.npz") as z:
+            stars = {k: z[k] for k in z.files}
+        order = np.argsort(sky["dr4"])
+        at = order[np.searchsorted(sky["dr4"][order], stars["source_id"])]
+        np.save(out / "x.npy", sky["x"][at])
+        np.save(out / "e.npy", sky["e"][at])
+        _, dx, de, _ = made_up(np.random.default_rng(1), 2000, faint=True)
+        chol = np.tile(0.5 * np.eye(55, dtype="f4"), (2000, 1, 1))
+        np.savez(out / "donors.npz", x=dx, e=de, bp=chol)
+        (out / "columns.json").write_text(json.dumps(COLS))
+        script(m, *args, "--stages", "maps")
+        script(m, *args, "--stages", "train,score", "--arms", "learned,none")
+    return out, dict(stars, dr3=sky["dr3"][at], y=sky["y"][at])
+
+
+def test_the_stars_and_their_roles(run):
+    out, truth = run
+    assert (np.diff(truth["source_id"]) > 0).all()
+    part = M.hash_partition(truth["dr3"])
+    fit, dev = (part == M.PARTITIONS.index(p) for p in ("FIT", "DEV"))
+    assert (fit | dev).all() and (fit == (truth["role"] == T.TRAIN)).all()
+    half = M.unit(truth["dr3"], T.HALVES) < 0.5
+    assert (truth["role"][dev] == np.where(half, T.CHOOSE, T.SCORE)[dev]).all()
+    with np.load(out / "preds" / "learned.npz") as z:
+        rows = z["rows"]
+    d = T.load_records(out)
+    assert len(rows) == 2000 and (truth["role"][rows] != T.TRAIN).all()
+    ours = d["star"][d["reference"].any(1)[d["cat"]]]
+    assert np.isin(ours[truth["role"][ours] != T.TRAIN], rows).all()
+
+
+def test_maps_of_an_earlier_run(run, tmp_path):
+    out, _ = run
+    (tmp_path / "records.npz").write_bytes((out / "records.npz").read_bytes())
+    T.take_maps(out, tmp_path)
+    assert {p.name for p in (tmp_path / "maps").iterdir()} == {"mapped.pt", "none.pt", "precision.pt"}  # fmt: skip
+    d = T.load_records(out)
+    np.savez(tmp_path / "records.npz", **dict(d, names=d["names"][::-1]))
+    with pytest.raises(ValueError, match="other catalogues"):
+        T.take_maps(out, tmp_path)
 
 
 def test_records_hold_every_catalogue_on_its_own_scale(run):
@@ -177,10 +208,9 @@ def test_records_hold_every_catalogue_on_its_own_scale(run):
     d = T.load_records(out)
     names = list(d["names"])
     assert names == sorted(SHARE)
-    on = d["star"] < len(truth["y"])
-    miss = (d["y"] * T.L.UNIT + T.L.CENTRE)[on] - truth["y"][d["star"][on]]
+    miss = d["y"] * T.L.UNIT + T.L.CENTRE - truth["y"][d["star"]]
     for c, name in enumerate(names):
-        got = np.nanmedian(miss[d["cat"][on] == c], axis=0)
+        got = np.nanmedian(miss[d["cat"] == c], axis=0)
         want = np.array(OFFSET.get(name, np.zeros(5)))
         seen = np.isfinite(got)
         assert (np.abs(got - want)[seen] < 0.3 * ERROR[seen]).all(), (name, got)
@@ -190,7 +220,8 @@ def test_records_hold_every_catalogue_on_its_own_scale(run):
     assert low.any() and a[low].all() and np.isnan(d["y"][low, 2]).all()
     b = d["cat"] == names.index("survey_b")
     assert 0.85 < np.isfinite(d["y"][b, 4]).mean() < 0.95  # the flagged tenth is gone
-    assert d["n_stars"] > len(truth["y"]) and len(d["shared"]) > 1000
+    assert d["n_stars"] == len(truth["y"]) and len(d["shared"]) > 1000
+    assert (truth["role"][d["shared"]] == T.TRAIN).all()
 
 
 def test_maps_help_and_bits_are_real(run):
