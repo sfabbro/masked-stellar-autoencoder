@@ -581,6 +581,14 @@ def flat(d, rows):
     return dict(at=at[d["star"][on]], cat=d["cat"][on].astype(int), y=d["y"][on], e=d["e"][on])  # fmt: skip
 
 
+def in_parts(f, n: int, size=50_000):
+    """``f`` of successive slices of ``n`` rows, joined, to keep the memory small."""
+    parts = [f(slice(i, i + size)) for i in range(0, max(n, 1), size)]
+    if torch.is_tensor(parts[0]):
+        return torch.cat(parts)
+    return type(parts[0])(*map(torch.cat, zip(*(vars(p).values() for p in parts), strict=True)))  # fmt: skip
+
+
 def settle_bits(p: L.Published, q: L.Published, k: int, y):
     """Shrinkage and width factor of the prediction, and width factor of the guess, that
     are most likely for the labels ``y``."""
@@ -652,8 +660,8 @@ def moved_table(a, d, out, maps, arm):
 def score_light(m, z, arm, light, d, maps, records, role, old):
     rows = z["rows"]
 
-    def mixture(name, at=slice(None)):
-        return tuple(torch.from_numpy(z[f"{light}/{name}/{w}"][at]).double()
+    def mixture(name):
+        return tuple(torch.from_numpy(z[f"{light}/{name}/{w}"]).double()
                      for w in ("logw", "mean", "cov"))  # fmt: skip
 
     star = mixture("star")
@@ -665,7 +673,12 @@ def score_light(m, z, arm, light, d, maps, records, role, old):
     # all records of a star together
     n = np.flatnonzero(scored & (records.count.numpy()[rows] > 0))
     b = records.draw(rows[n], torch.Generator().manual_seed(0))
-    total = L.total_loglik(tuple(t[n] for t in star), b, maps).numpy()
+
+    def together(s):
+        some = L.Batch(**{k: v[s] for k, v in vars(b).items()})
+        return L.total_loglik(tuple(t[n[s]] for t in star), some, maps)
+
+    total = in_parts(together, len(n)).numpy()
     m["overall"].append(dict(head, n=len(n), loglik=float(total.mean()), ci=boot(total, n)))  # fmt: skip
 
     # the labels that taught the earlier networks
@@ -686,8 +699,15 @@ def score_light(m, z, arm, light, d, maps, records, role, old):
     cat = torch.from_numpy(f["cat"])
     e = torch.from_numpy(f["e"]).double()
     is_score = scored[f["at"]]
-    p = L.published(tuple(t[f["at"]] for t in star), cat, e, maps)
-    guesses = [L.published(mixture(s, f["at"]), cat, e, maps) for s in ("first", "second")]  # fmt: skip
+
+    def published(mix):
+        def some(s):
+            one = tuple(t[f["at"][s]] for t in mix)
+            return L.published(one, cat[s], e[s], maps)
+
+        return in_parts(some, len(cat))
+
+    p, *guesses = (published(mixture(s)) for s in ("star", "first", "second"))
     names = d["names"][f["cat"]]
     for k, label in enumerate(L.LABELS):
         q = guesses[int(k > 2)]
@@ -712,7 +732,7 @@ def score_light(m, z, arm, light, d, maps, records, role, old):
                 continue
 
             def take(pub, on):
-                return L.Published(*(t[on] for t in dataclasses.astuple(pub)))
+                return L.Published(**{k: v[on] for k, v in vars(pub).items()})
 
             with torch.enable_grad():
                 shrink, width, wide = settle_bits(take(p, teach), take(q, teach), k, y[teach])  # fmt: skip
@@ -724,7 +744,12 @@ def score_light(m, z, arm, light, d, maps, records, role, old):
             who = f["at"][test]
             for name, (u, v) in (("raw", raw), ("corrected", fixed)):
                 real = ((L.log_density(u, yt) - L.log_density(v, yt)) / L.LOG2).numpy()
-                claim = L.bits(u, v).numpy()
+                claim = in_parts(
+                    lambda s, u=u, v=v: L.bits(
+                        *(tuple(t[s] for t in q) for q in (u, v))
+                    ),
+                    len(yt),
+                ).numpy()
                 m["bits"].append(dict(head, label=label, kind=kind, form=name, n=len(real),
                                       claimed=float(claim.mean()), real=float(real.mean()),
                                       ci=boot(real, who)))  # fmt: skip

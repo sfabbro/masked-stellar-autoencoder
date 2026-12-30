@@ -1933,6 +1933,7 @@ _MAPS = ROOT + STEPS["labels-v11-maps"]["run_id"]
 STEPS["labels-v11-dr4"] = {
     **STEPS["labels-v11-train"],
     "run_id": "labels_v11_dr4_20261229",
+    "ram": 24,  # the scoring peaks at 7 GB, and the records are not read again
     "command": (
         'mkdir -p "$experiment_output"'
         f' && cp -r {_MAPS}/records.npz {_MAPS}/maps "$experiment_output/"'
