@@ -68,15 +68,18 @@ ID_SHIFT = 35  # a Gaia source_id starts with its HEALPix pixel of order 12
 GAIA = ["G", "BP", "RP", "PARALLAX", "pmra", "pmdec"]
 GAIA += [f"{b}_{i}" for b in ("bp", "rp") for i in range(1, 56)]
 PLACE = ["EBV", "RA", "DEC"]
-# survey of the contract: its tag in Pensus. The rows that Pensus took as the object's by
-# the error gate, by a shared id or as its start count; ``near`` ones may be of a neighbour.
+# survey of the contract: its tag in Pensus
 PENSUS = dict(
     galex="galex", sdss="sdss", skymapper="skymapper", ps1="ps1", ls_dr11="ls",
     des="des", delve="delve", splus="splus", twomass="twomass", uhs="uhs", vhs="vhs",
     ukidss=dict(tag="ukidss_las", tag2="ukidss_gcs"), viking="viking", vvvx="vvvx",
     catwise="catwise", allwise="allwise",
 )  # fmt: skip
-SURE = ("gate", "same_row", "seed")
+# How Pensus says that a row is the object's own: in ``match_kind``, or in ``assoc_kind``
+# for surveys with broad beams. A ``near`` row may be of a neighbour, and a ``blend`` has
+# the light of two objects.
+KINDS = ("match_kind", "assoc_kind")
+SURE = ("gate", "same_row", "seed", "single")
 
 
 @cache
@@ -185,10 +188,13 @@ def pensus_partition(job):
         if not files or not len(objects):
             continue
         own = {c.removesuffix(f"_{tag}") for c in columns if c.endswith(f"_{tag}")}
-        rows = read_rows(files, own | {"match_kind"}, objects, "pensus_id")
+        rows = read_rows(files, own.union(KINDS), objects, "pensus_id")
         if len(rows):
+            kind = next((k for k in KINDS if k in rows.column_names), None)
+            if kind is None:
+                raise ValueError(f"{files[0]}: an older build, without {' or '.join(KINDS)}")  # fmt: skip
             names = [c if c == "pensus_id" else f"{c}_{tag}" for c in rows.column_names]
-            sure = pc.is_in(rows["match_kind"], pa.array(SURE))
+            sure = pc.is_in(rows[kind], pa.array(SURE))
             rows = rows.rename_columns(names)
             rows = rows.append_column(f"{tag}_quality", pc.if_else(sure, "good", "near"))  # fmt: skip
             table = join(table, rows, "pensus_id")

@@ -74,7 +74,8 @@ def gaia_trees(root):
 
 def pensus_build(root):
     """All stars on one tile. PS1 has the second star, a doubtful match to the third, and
-    an object that is no Gaia star; UKIDSS GCS has the first."""
+    an object that is no Gaia star; UKIDSS GCS has the first. CatWISE has the first and,
+    blended with another object, the second."""
     tile = 0
     object_ = np.array([40, 30, 20, 10, 50, 60, 70])
     order = np.argsort(object_)
@@ -88,6 +89,9 @@ def pensus_build(root):
     tree(root / "surveys/ps1", 0, {tile: pa.table(ps1)})
     gcs = dict(pensus_id=[40], match_kind=["same_row"], kapermag3=[12.0], kapermag3err=[0.03])  # fmt: skip
     tree(root / "surveys/ukidss_gcs", 0, {tile: pa.table(gcs)})
+    wise = dict(pensus_id=[30, 40], assoc_kind=["blend", "single"], w1mpro=[11.0, 12.5],
+                w1sigmpro=[0.02, 0.02], w2mpro=[11.0, None], w2sigmpro=[0.02, None])  # fmt: skip
+    tree(root / "surveys/catwise", 0, {tile: pa.table(wise)})
 
 
 @pytest.mark.parametrize("pensus", [False, True])
@@ -137,8 +141,9 @@ def test_the_inputs_of_the_labelled_stars(tmp_path, pensus):
     assert ("ps1_g" in at) == pensus
     if pensus:
         surveys = x[:, len(P.GAIA) + len(P.PLACE) :]
-        assert np.isfinite(surveys).sum() == 6  # five of PS1 and one of UKIDSS
+        assert np.isfinite(surveys).sum() == 7  # five of PS1, a K and a W1
         ps1 = [at[f"ps1_{b}"] for b in "grizy"]
         np.testing.assert_allclose(x[1, ps1], 16.0 + np.arange(5))
         np.testing.assert_allclose(e[1, ps1], 0.02)
         assert x[0, at["ukidss_k"]] == 12 and e[0, at["ukidss_k"]] == np.float32(0.03)
+        assert x[0, at["catwise_w1"]] == 12.5
